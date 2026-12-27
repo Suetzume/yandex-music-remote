@@ -4,15 +4,22 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
+const { YandexMusicClient } = require('./yandex');
 
 const PORT = Number(process.env.PORT || 3847);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const BRIDGE_SCRIPT = path.join(__dirname, 'bridge.ps1');
 const CONFIG_PATH = path.join(__dirname, 'config.json');
-const VERSION = 'бета 0.6';
+const VERSION = 'бета 0.7';
+
+function saveConfig(cfg) {
+  try {
+    fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
+  } catch {}
+}
 
 function loadConfig() {
-  let cfg = { pinEnabled: false, pin: '' };
+  let cfg = { pinEnabled: false, pin: '', yandexToken: '' };
   try {
     if (fs.existsSync(CONFIG_PATH)) {
       cfg = { ...cfg, ...JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')) };
@@ -21,13 +28,13 @@ function loadConfig() {
   if (!cfg.pin || !/^\d{4,8}$/.test(String(cfg.pin))) {
     cfg.pin = String(crypto.randomInt(1000, 10000));
   }
-  try {
-    fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
-  } catch {}
+  saveConfig(cfg);
   return cfg;
 }
 
 const config = loadConfig();
+const ym = new YandexMusicClient(() => config, saveConfig);
+let lastAutoAdvanceKey = '';
 
 let bridgeReady = false;
 let reqCounter = 1;
@@ -165,7 +172,20 @@ function startWatcher() {
       if (nextJson !== lastStateJson) {
         lastStateJson = nextJson;
         lastStateObj = state;
-        broadcastSse({ ok: true, host: os.hostname(), version: VERSION, state });
+        broadcastSse({ ok: true, host: os.hostname(), version: VERSION, state, queueCount: ym.getQueue().length });
+      }
+
+      // Smart Queue auto-advance near end of track
+      if (
+        state.found &&
+        state.status === 'Playing' &&
+        state.durationMs > 10000 &&
+        state.durationMs - state.positionMs <= 1600 &&
+        ym.getQueue().length > 0 &&
+        state.thumbKey !== lastAutoAdvanceKey
+      ) {
+        lastAutoAdvanceKey = state.thumbKey;
+        ym.playNextFromQueue();
       }
     } catch {}
   }, 500);
@@ -289,13 +309,109 @@ const server = http.createServer(async (req, res) => {
       if (!allowed.has(body.action)) {
         return sendJson(res, 400, { ok: false, error: 'Неизвестное действие' });
       }
+      // If user hits Next and local Queue is non-empty, play next track from Queue!
+      if (body.action === 'next' && ym.getQueue().length > 0) {
+        const queued = ym.playNextFromQueue();
+        return sendJson(res, 200, { ok: true, queued, queue: ym.getQueue() });
+      }
       const resp = await callBridge({ action: body.action, value: body.value });
       if (resp.state) {
         const fullState = await fetchFullState(lastStateObj?.thumbKey || '');
         lastStateObj = fullState;
-        broadcastSse({ ok: true, host: os.hostname(), version: VERSION, state: fullState });
+        broadcastSse({ ok: true, host: os.hostname(), version: VERSION, state: fullState, queueCount: ym.getQueue().length });
       }
       return sendJson(res, 200, resp);
+    }
+
+    // ---- Yandex Music API & Smart Queue endpoints (beta 0.7) ----
+    if (req.method === 'GET' && url.pathname === '/api/ym/status') {
+      const st = await ym.getAccountStatus();
+      return sendJson(res, 200, { ok: true, ...st });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/ym/token') {
+      const body = await readBody(req);
+      ym.setToken(body.token || '');
+      const st = await ym.getAccountStatus();
+      return sendJson(res, 200, { ok: true, ...st });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/ym/search') {
+      const q = url.searchParams.get('q') || '';
+      const page = Number(url.searchParams.get('page') || 0);
+      const data = await ym.search(q, page);
+      return sendJson(res, 200, { ok: true, ...data });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/ym/feed') {
+      const data = await ym.getFeed();
+      return sendJson(res, 200, { ok: true, ...data });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/ym/wave') {
+      const tracks = await ym.getWaveTracks();
+      return sendJson(res, 200, { ok: true, tracks });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/ym/likes') {
+      const tracks = await ym.getLikes(150);
+      return sendJson(res, 200, { ok: true, tracks });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/ym/like') {
+      const body = await readBody(req);
+      const resLike = await ym.setLike(body.trackId, body.albumId, body.liked !== false);
+      return sendJson(res, 200, resLike);
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/ym/playlists') {
+      const playlists = await ym.getPlaylists();
+      return sendJson(res, 200, { ok: true, playlists });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/ym/playlist') {
+      const owner = url.searchParams.get('owner') || '';
+      const kind = url.searchParams.get('kind') || '';
+      const playlist = await ym.getPlaylistTracks(owner, kind);
+      return sendJson(res, 200, { ok: true, playlist });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/ym/playlist/add') {
+      const body = await readBody(req);
+      const out = await ym.addToPlaylist(body.kind, body.trackId, body.albumId);
+      return sendJson(res, 200, out);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/ym/play') {
+      const body = await readBody(req);
+      const out = ym.launchOnPc(body);
+      return sendJson(res, 200, out);
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/queue') {
+      return sendJson(res, 200, { ok: true, queue: ym.getQueue() });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/queue/add') {
+      const body = await readBody(req);
+      const queue = ym.addToQueue(body.track, !!body.front);
+      return sendJson(res, 200, { ok: true, queue });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/queue/remove') {
+      const body = await readBody(req);
+      const queue = ym.removeFromQueue(body.index);
+      return sendJson(res, 200, { ok: true, queue });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/queue/clear') {
+      const queue = ym.clearQueue();
+      return sendJson(res, 200, { ok: true, queue });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/queue/play-next') {
+      const queued = ym.playNextFromQueue();
+      return sendJson(res, 200, { ok: true, queued, queue: ym.getQueue() });
     }
 
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
