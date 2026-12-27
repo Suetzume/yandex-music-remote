@@ -203,6 +203,16 @@ function Get-PlayerState([bool]$includeThumb) {
     $durMs = if ($timeline) { [int64]($timeline.EndTime.TotalMilliseconds - $timeline.StartTime.TotalMilliseconds) } else { 0 }
     if ($durMs -lt 0) { $durMs = 0 }
 
+    # Yandex Music SMTC only updates Position on start/pause/seek, so advance it by elapsed time while Playing
+    if ($timeline -and $status -eq "Playing" -and $timeline.LastUpdatedTime.Year -gt 2000) {
+        $elapsedMs = [int64]([DateTimeOffset]::UtcNow - $timeline.LastUpdatedTime).TotalMilliseconds
+        if ($elapsedMs -gt 0) {
+            $posMs += $elapsedMs
+        }
+    }
+    if ($posMs -lt 0) { $posMs = 0 }
+    if ($durMs -gt 0 -and $posMs -gt $durMs) { $posMs = $durMs }
+
     $title = ""
     $artist = ""
     $album = ""
