@@ -204,6 +204,7 @@ class YnisonClient {
         finish(new Error('Ynison state timeout'));
       }, 8000);
 
+      let handled = false;
       const conn = connectWs({
         host: redirect.host,
         path: '/ynison_state.YnisonStateService/PutYnisonState',
@@ -253,11 +254,12 @@ class YnisonClient {
         onMessage: async (text, sendText) => {
           try {
             const msg = JSON.parse(text);
-            if (msg.player_state) {
+            if (!handled && msg.player_state) {
+              handled = true;
               latestState = msg;
               const result = await fn(msg, sendText);
               // Give server a moment to deliver the update to the desktop app
-              setTimeout(() => finish(null, result), 350);
+              setTimeout(() => finish(null, result), 500);
             }
           } catch (e) {
             finish(e);
@@ -289,28 +291,37 @@ class YnisonClient {
   }
 
   async playTrack(track) {
-    const playable = {
+      const playable = {
       playable_id: String(track.trackId || track.id),
-      album_id_optional: track.albumId ? String(track.albumId) : undefined,
       playable_type: 'TRACK',
       from: 'search',
-      title: String(track.title || ''),
-      cover_url_optional: track.cover || ''
+      title: String(track.title || '')
     };
+    if (track.albumId) {
+      playable.album_id_optional = String(track.albumId);
+    }
 
     return this.withStateSession(async (state, sendText) => {
-      const now = String(Date.now());
+      const nowMs = String(Date.now());
       const activeId = state.active_device_id_optional || '';
       const queue = state.player_state?.player_queue || {};
+      const status = state.player_state?.status || {};
       const existingList = Array.isArray(queue.playable_list) ? queue.playable_list : [];
       const curIdx = Number(queue.current_playable_index ?? -1);
 
+      // Ynison ignores updates whose version <= current version (64-bit integer!).
+      const nextVer = (vObj) => {
+        const prev = vObj?.version ? BigInt(String(vObj.version)) : 0n;
+        const candidate = BigInt(nowMs) * 1000000n;
+        return (candidate > prev ? candidate : prev + 1n).toString();
+      };
+
       const newList = [playable];
-      // Keep next few tracks from existing queue if available
       if (curIdx >= 0 && curIdx + 1 < existingList.length) {
         newList.push(...existingList.slice(curIdx + 1, curIdx + 6));
       }
 
+      const targetDeviceId = status.version?.device_id || activeId || this.deviceId;
       const cmd = {
         update_player_state: {
           player_queue: {
@@ -320,7 +331,7 @@ class YnisonClient {
             playable_list: newList,
             options: queue.options || { repeat_mode: 'NONE' },
             entity_context: 'BASED_ON_ENTITY_BY_DEFAULT',
-            version: { device_id: this.deviceId, version: now, timestamp_ms: now },
+            version: { device_id: targetDeviceId, version: nextVer(queue.version), timestamp_ms: nowMs },
             from_optional: 'search'
           },
           status: {
@@ -328,11 +339,11 @@ class YnisonClient {
             paused: false,
             playback_speed: 1,
             progress_ms: '0',
-            version: { device_id: this.deviceId, version: now, timestamp_ms: now }
+            version: { device_id: targetDeviceId, version: nextVer(status.version), timestamp_ms: nowMs }
           }
         },
         rid: crypto.randomUUID(),
-        player_action_timestamp_ms: now,
+        player_action_timestamp_ms: nowMs,
         activity_interception_type: 'DO_NOT_INTERCEPT_BY_DEFAULT'
       };
 

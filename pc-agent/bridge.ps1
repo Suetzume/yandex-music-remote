@@ -1,4 +1,4 @@
-# Persistent Windows SMTC + CoreAudio Volume Bridge
+﻿# Persistent Windows SMTC + CoreAudio Volume Bridge
 # Communicates via line-delimited JSON on stdin/stdout for low latency.
 
 $ErrorActionPreference = 'Stop'
@@ -6,6 +6,84 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
+
+# Built-in Windows MCI MP3 Player (winmm.dll) — zero deps, no dispatcher loop needed, exact position/seek!
+$mciCode = @'
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace YandexRemoteMci {
+    public static class Mp3Player {
+        [DllImport("winmm.dll", CharSet = CharSet.Unicode)]
+        private static extern int mciSendString(string command, StringBuilder buffer, int bufferSize, IntPtr hwndCallback);
+
+        private const string Alias = "ymtrack";
+
+        private static string Cmd(string command) {
+            var sb = new StringBuilder(256);
+            mciSendString(command, sb, sb.Capacity, IntPtr.Zero);
+            return sb.ToString().Trim();
+        }
+
+        public static void OpenAndPlay(string path) {
+            Cmd("close " + Alias);
+            Cmd("open \"" + path + "\" type mpegvideo alias " + Alias);
+            Cmd("set " + Alias + " time format milliseconds");
+            Cmd("play " + Alias);
+        }
+
+        public static void Play() {
+            var mode = GetMode();
+            if (mode == "paused") {
+                Cmd("resume " + Alias);
+            } else {
+                Cmd("play " + Alias);
+            }
+        }
+
+        public static void Pause() {
+            Cmd("pause " + Alias);
+        }
+
+        public static void Stop() {
+            Cmd("stop " + Alias);
+            Cmd("close " + Alias);
+        }
+
+        public static void SeekMs(long ms) {
+            if (ms < 0) ms = 0;
+            bool wasPlaying = (GetMode() == "playing");
+            Cmd("seek " + Alias + " to " + ms);
+            if (wasPlaying) Cmd("play " + Alias);
+        }
+
+        public static long GetPositionMs() {
+            long val;
+            return long.TryParse(Cmd("status " + Alias + " position"), out val) ? val : 0;
+        }
+
+        public static long GetLengthMs() {
+            long val;
+            return long.TryParse(Cmd("status " + Alias + " length"), out val) ? val : 0;
+        }
+
+        public static string GetMode() {
+            return Cmd("status " + Alias + " mode").ToLowerInvariant();
+        }
+    }
+}
+'@
+Add-Type -TypeDefinition $mciCode -Language CSharp
+
+$script:localMode = $false
+$script:localPlaying = $false
+$script:localTitle = ""
+$script:localArtist = ""
+$script:localAlbum = ""
+$script:localTrackId = ""
+$script:localDurationMs = 0
+$script:localEnded = $false
 
 # WinRT async helper
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
@@ -196,6 +274,56 @@ function Get-PlayerState([bool]$includeThumb) {
     } catch {}
 
     $session = Get-TargetSession
+
+    # If user started playing directly in the official Yandex Music desktop app, switch back from localMode automatically
+    if ($script:localMode -and $session) {
+        $smtcInfo = $session.GetPlaybackInfo()
+        if ($smtcInfo -and $smtcInfo.PlaybackStatus.ToString() -eq "Playing" -and -not $script:localPlaying) {
+            $script:localMode = $false
+        }
+    }
+
+    if ($script:localMode) {
+        $posMs = 0
+        $durMs = [int64]$script:localDurationMs
+        try {
+            $posMs = [YandexRemoteMci.Mp3Player]::GetPositionMs()
+            $mciLen = [YandexRemoteMci.Mp3Player]::GetLengthMs()
+            if ($mciLen -gt 0) { $durMs = $mciLen }
+            $mciMode = [YandexRemoteMci.Mp3Player]::GetMode()
+            if ($mciMode -eq "playing") {
+                $script:localPlaying = $true
+                $script:localEnded = $false
+            } elseif ($mciMode -eq "paused") {
+                $script:localPlaying = $false
+            } elseif ($mciMode -eq "stopped" -and $durMs -gt 0 -and $posMs -ge ($durMs - 1000)) {
+                $script:localPlaying = $false
+                $script:localEnded = $true
+            }
+        } catch {}
+        if ($posMs -lt 0) { $posMs = 0 }
+        if ($durMs -gt 0 -and $posMs -gt $durMs) { $posMs = $durMs }
+
+        return @{
+            found = $true
+            isYandex = $true
+            localEngine = $true
+            ended = $script:localEnded
+            appId = "yandex-music-remote-engine"
+            trackId = $script:localTrackId
+            title = $script:localTitle
+            artist = $script:localArtist
+            album = $script:localAlbum
+            status = if ($script:localPlaying) { "Playing" } else { "Paused" }
+            positionMs = $posMs
+            durationMs = $durMs
+            thumbKey = "local|$($script:localTrackId)|$($script:localTitle)|$($script:localArtist)"
+            thumbnail = ""
+            volume = $vol
+            muted = $muted
+        }
+    }
+
     if ($null -eq $session) {
         return @{
             found = $false
@@ -294,43 +422,91 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 [Console]::Out.Flush()
                 continue
             }
-            "toggle" {
+            "playfile" {
+                # Pause official Yandex Music SMTC session so two tracks never overlap
                 $s = Get-TargetSession
                 if ($s) {
-                    $ok = Await-WinRT ($s.TryTogglePlayPauseAsync()) ([bool])
-                    if (-not $ok) {
+                    try {
+                        $smtcInfo = $s.GetPlaybackInfo()
+                        if ($smtcInfo -and $smtcInfo.PlaybackStatus.ToString() -eq "Playing") {
+                            $null = Await-WinRT ($s.TryPauseAsync()) ([bool])
+                        }
+                    } catch {}
+                }
+                $filePath = [string]$cmd.path
+                [YandexRemoteMci.Mp3Player]::OpenAndPlay($filePath)
+                $script:localMode = $true
+                $script:localPlaying = $true
+                $script:localEnded = $false
+                $script:localTitle = [string]$cmd.title
+                $script:localArtist = [string]$cmd.artist
+                $script:localAlbum = [string]$cmd.album
+                $script:localTrackId = [string]$cmd.trackId
+                $script:localDurationMs = [int64]$cmd.durationMs
+                $ok = $true
+            }
+            "toggle" {
+                if ($script:localMode) {
+                    if ($script:localPlaying) {
+                        [YandexRemoteMci.Mp3Player]::Pause()
+                        $script:localPlaying = $false
+                    } else {
+                        [YandexRemoteMci.Mp3Player]::Play()
+                        $script:localPlaying = $true
+                        $script:localEnded = $false
+                    }
+                    $ok = $true
+                } else {
+                    $s = Get-TargetSession
+                    if ($s) {
+                        $ok = Await-WinRT ($s.TryTogglePlayPauseAsync()) ([bool])
+                        if (-not $ok) {
+                            [YandexRemoteMediaKeys.MediaKeys]::Press(0xB3)
+                            $ok = $true
+                        }
+                    } else {
                         [YandexRemoteMediaKeys.MediaKeys]::Press(0xB3)
                         $ok = $true
                     }
-                } else {
-                    [YandexRemoteMediaKeys.MediaKeys]::Press(0xB3)
-                    $ok = $true
                 }
             }
             "play" {
-                $s = Get-TargetSession
-                if ($s) {
-                    $ok = Await-WinRT ($s.TryPlayAsync()) ([bool])
-                    if (-not $ok) {
+                if ($script:localMode) {
+                    [YandexRemoteMci.Mp3Player]::Play()
+                    $script:localPlaying = $true
+                    $script:localEnded = $false
+                    $ok = $true
+                } else {
+                    $s = Get-TargetSession
+                    if ($s) {
+                        $ok = Await-WinRT ($s.TryPlayAsync()) ([bool])
+                        if (-not $ok) {
+                            [YandexRemoteMediaKeys.MediaKeys]::Press(0xB3)
+                            $ok = $true
+                        }
+                    } else {
                         [YandexRemoteMediaKeys.MediaKeys]::Press(0xB3)
                         $ok = $true
                     }
-                } else {
-                    [YandexRemoteMediaKeys.MediaKeys]::Press(0xB3)
-                    $ok = $true
                 }
             }
             "pause" {
-                $s = Get-TargetSession
-                if ($s) {
-                    $ok = Await-WinRT ($s.TryPauseAsync()) ([bool])
-                    if (-not $ok) {
-                        [YandexRemoteMediaKeys.MediaKeys]::Press(0xB3)
-                        $ok = $true
-                    }
+                if ($script:localMode) {
+                    [YandexRemoteMci.Mp3Player]::Pause()
+                    $script:localPlaying = $false
+                    $ok = $true
                 } else {
-                    $ok = $false
-                    $err = "No media session"
+                    $s = Get-TargetSession
+                    if ($s) {
+                        $ok = Await-WinRT ($s.TryPauseAsync()) ([bool])
+                        if (-not $ok) {
+                            [YandexRemoteMediaKeys.MediaKeys]::Press(0xB3)
+                            $ok = $true
+                        }
+                    } else {
+                        $ok = $false
+                        $err = "No media session"
+                    }
                 }
             }
             "next" {
@@ -360,15 +536,21 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 }
             }
             "seek" {
-                $s = Get-TargetSession
-                if ($s) {
+                if ($script:localMode) {
                     $posMs = [int64]$cmd.value
-                    if ($posMs -lt 0) { $posMs = 0 }
-                    $ticks = $posMs * 10000L
-                    $ok = Await-WinRT ($s.TryChangePlaybackPositionAsync($ticks)) ([bool])
+                    [YandexRemoteMci.Mp3Player]::SeekMs($posMs)
+                    $ok = $true
                 } else {
-                    $ok = $false
-                    $err = "No media session"
+                    $s = Get-TargetSession
+                    if ($s) {
+                        $posMs = [int64]$cmd.value
+                        if ($posMs -lt 0) { $posMs = 0 }
+                        $ticks = $posMs * 10000L
+                        $ok = Await-WinRT ($s.TryChangePlaybackPositionAsync($ticks)) ([bool])
+                    } else {
+                        $ok = $false
+                        $err = "No media session"
+                    }
                 }
             }
             "volume" {

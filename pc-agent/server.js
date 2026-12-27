@@ -13,8 +13,9 @@ const DISCOVERY_PORT = Number(process.env.DISCOVERY_PORT || 3848);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const BRIDGE_SCRIPT = path.join(__dirname, 'bridge.ps1');
 const CONFIG_PATH = path.join(__dirname, 'config.json');
-const VERSION = 'бета 1.4';
+const VERSION = 'бета 1.5';
 const STARTED_AT = Date.now();
+let localAudioSlot = 0;
 
 function saveConfig(cfg) {
   try {
@@ -56,6 +57,7 @@ let lastStateObj = null;
 const sseClients = new Set();
 
 const ps = spawn('powershell.exe', [
+  '-STA',
   '-NoProfile',
   '-ExecutionPolicy', 'Bypass',
   '-File', BRIDGE_SCRIPT
@@ -121,6 +123,34 @@ function callBridge(payload) {
     pending.set(id, { resolve, reject, timer });
     ps.stdin.write(JSON.stringify({ ...payload, id }) + '\n');
   });
+}
+
+async function playTrackViaLocalEngine(track) {
+  const trackId = String(track.trackId || track.id || '').trim();
+  if (!trackId) throw new Error('Не указан trackId');
+  const stream = await ym.getStreamUrl(trackId);
+  const res = await fetch(stream.url, { signal: AbortSignal.timeout(20000) });
+  if (!res.ok) throw new Error(`Stream HTTP ${res.status}`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  localAudioSlot = (localAudioSlot + 1) % 2;
+  const tempPath = path.join(os.tmpdir(), `ymremote_track_${localAudioSlot}.mp3`);
+  fs.writeFileSync(tempPath, buf);
+
+  if (track.cover) {
+    cachedThumbKey = `local|${trackId}|${track.title || ''}|${track.artist || ''}`;
+    cachedThumbUrl = track.cover;
+  }
+
+  const resp = await callBridge({
+    action: 'playfile',
+    path: tempPath,
+    trackId,
+    title: String(track.title || 'Без названия'),
+    artist: String(track.artist || ''),
+    album: String(track.album || ''),
+    durationMs: Number(track.durationMs || 0)
+  });
+  return { ok: true, method: 'local-320kbps', bitrate: stream.bitrate, state: resp.state };
 }
 
 async function fetchFullState(includeThumbForKey = '') {
@@ -420,32 +450,21 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && url.pathname === '/api/ym/play') {
       const body = await readBody(req);
-      // Pre-cache cover if client passed one so full-screen player shows it immediately
-      if (body.cover) {
-        cachedThumbKey = '';
-        cachedThumbUrl = body.cover;
-      }
-
-      // Primary: real Yandex Music Connect (Ynison) — switches track & starts playing immediately!
+      // Primary: built-in 320kbps Windows MediaPlayer engine — plays ANY searched track instantaneously!
       if (config.yandexToken && (body.trackId || body.id)) {
         try {
-          const yRes = await ynison.playTrack(body);
-          return sendJson(res, 200, yRes);
+          const playRes = await playTrackViaLocalEngine(body);
+          const fullState = await fetchFullState('');
+          lastStateObj = fullState;
+          broadcastSse({ ok: true, host: os.hostname(), version: VERSION, state: fullState, queueCount: ym.getQueue().length });
+          return sendJson(res, 200, playRes);
         } catch (err) {
-          console.error('[Ynison] fallback to URI:', err.message);
+          console.error('[LocalEngine] fallback to URI:', err.message);
         }
       }
 
-      // Fallback: open via yandexmusic:// protocol + delayed Play
+      // Fallback: open via yandexmusic:// protocol
       const out = ym.launchOnPc(body);
-      setTimeout(async () => {
-        try {
-          const stResp = await callBridge({ action: 'state', includeThumb: false });
-          if (!stResp.state || stResp.state.status !== 'Playing') {
-            await callBridge({ action: 'play' });
-          }
-        } catch {}
-      }, 1300);
       return sendJson(res, 200, out);
     }
 

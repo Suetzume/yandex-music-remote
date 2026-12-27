@@ -1,5 +1,6 @@
 // Zero-dependency Yandex Music REST client + local queue + yandexmusic:// launcher
 const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
 
 const API_BASE = 'https://api.music.yandex.net';
 const CLIENT_HEADER = 'YandexMusicAndroid/24023621';
@@ -292,6 +293,42 @@ class YandexMusicClient {
       body: form.toString()
     });
     return { ok: true, kind, title: meta?.title || 'Плейлист' };
+  }
+
+  // Resolve direct 320kbps (or best MP3) playable stream URL using user's OAuth token
+  async getStreamUrl(trackId) {
+    const id = String(trackId || '').trim();
+    if (!id) throw new Error('Не указан trackId');
+    const infoList = await this.api(`/tracks/${encodeURIComponent(id)}/download-info`);
+    const list = Array.isArray(infoList) ? infoList : [];
+    const mp3s = list.filter((x) => x.codec === 'mp3' && x.downloadInfoUrl);
+    if (mp3s.length === 0) throw new Error('Не удалось получить MP3-поток для этого трека');
+    mp3s.sort((a, b) => Number(b.bitrateInKbps || 0) - Number(a.bitrateInKbps || 0));
+    const best = mp3s[0];
+
+    const xmlRes = await fetch(best.downloadInfoUrl, { signal: AbortSignal.timeout(8000) });
+    if (!xmlRes.ok) throw new Error(`downloadInfoUrl HTTP ${xmlRes.status}`);
+    const xml = await xmlRes.text();
+    const tag = (name) => {
+      const m = xml.match(new RegExp(`<${name}>([^<]*)</${name}>`));
+      return m ? m[1].trim() : '';
+    };
+    const host = tag('host');
+    const path = tag('path');
+    const ts = tag('ts');
+    const s = tag('s');
+    if (!host || !path || !ts || !s) throw new Error('Неверный формат download-info XML');
+
+    const sign = crypto
+      .createHash('md5')
+      .update('XGRlBW9FXlekgbPrRHuSiA' + path.slice(1) + s)
+      .digest('hex');
+
+    return {
+      url: `https://${host}/get-mp3/${sign}/${ts}${path}`,
+      bitrate: Number(best.bitrateInKbps || 0),
+      codec: best.codec
+    };
   }
 
   openApp() {
