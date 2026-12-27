@@ -636,6 +636,60 @@
       white-space: nowrap;
     }
     .toast.show { transform: translateX(-50%) translateY(0); }
+
+    /* Hide bottom bars when mobile keyboard is open */
+    body.kb-open .mini-player,
+    body.kb-open .bottom-nav {
+      display: none !important;
+    }
+
+    /* Original Yandex Music style pill row & wave-by-track card */
+    .pm-avatar {
+      width: 42px;
+      height: 42px;
+      border-radius: 50%;
+      object-fit: cover;
+      background: rgba(255,255,255,0.08);
+      flex-shrink: 0;
+    }
+    .pm-pills {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      margin: 6px 0 10px;
+    }
+    .pm-pill {
+      flex: 1;
+      height: 40px;
+      border: 0;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.09);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      cursor: pointer;
+    }
+    .pm-pill:active { background: rgba(255,255,255,0.16); }
+    .pm-wave-btn {
+      width: 100%;
+      border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 16px;
+      padding: 10px 14px;
+      background: linear-gradient(120deg, rgba(255,255,255,0.12), rgba(255,255,255,0.04));
+      color: #fff;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      cursor: pointer;
+      margin-bottom: 10px;
+    }
+    .pm-wave-btn:active { transform: scale(0.985); }
+    .pm-wave-label { font-size: 11px; color: rgba(255,255,255,0.7); }
+    .pm-wave-track { font-size: 14px; font-weight: 700; margin-top: 2px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   </style>
 </head>
 <body>
@@ -784,7 +838,7 @@
         <button class="icon-btn" onclick="closePlayerModal()" aria-label="Свернуть">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z"/></svg>
         </button>
-        <span style="font-size:12px;color:var(--muted)">Яндекс.Музыка · ПК · бета 1.2</span>
+        <span style="font-size:12px;color:var(--muted)">Яндекс.Музыка · ПК · бета 1.3</span>
         <button class="icon-btn" onclick="switchTab('queue'); closePlayerModal()" aria-label="Очередь">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2z"/></svg>
         </button>
@@ -797,6 +851,7 @@
 
       <div>
         <div class="pm-meta">
+          <img id="pmAvatar" class="pm-avatar" alt="" style="display:none" />
           <div style="flex:1;min-width:0">
             <div id="pmTitle" class="pm-title">Нет активного трека</div>
             <div id="pmArtist" class="pm-artist">Запусти Яндекс.Музыку на ПК</div>
@@ -804,7 +859,7 @@
           <button class="icon-btn" onclick="likeCurrentHint()" title="Лайк">❤</button>
         </div>
 
-        <input id="seekRange" class="seek-range" type="range" min="0" max="1000" value="0" />
+        <input id="seekRange" class="seek-range" type="range" min="0" max="1000" value="0" style="accent-color:#ffffff" />
         <div class="times">
           <span id="posText">0:00</span>
           <span id="durText">0:00</span>
@@ -821,6 +876,17 @@
             <svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
           </button>
         </div>
+
+        <div class="pm-pills">
+          <button class="pm-pill" onclick="sendAction('prev')" title="Предыдущий">⇄</button>
+          <button class="pm-pill" onclick="switchTab('queue'); closePlayerModal()">≡ Очередь</button>
+          <button class="pm-pill" onclick="openTrackSearchFromPlayer()">🔎 Поиск</button>
+        </div>
+
+        <button class="pm-wave-btn" onclick="startMyWave(); closePlayerModal();">
+          <span class="pm-wave-label">Моя волна по треку</span>
+          <span id="pmWaveTrack" class="pm-wave-track">▶ Запустить на ПК</span>
+        </button>
 
         <div class="pm-vol">
           <button class="mini-btn" style="width:30px;height:30px" onclick="sendAction('mute')">
@@ -960,14 +1026,18 @@
           $('miniCover').src = s.thumbnail;
           $('pmCover').src = s.thumbnail;
           $('pmCover').style.display = 'block';
+          $('pmAvatar').src = s.thumbnail;
+          $('pmAvatar').style.display = 'block';
           $('pmPlaceholder').style.display = 'none';
           $('pmBg').style.backgroundImage = `url("${s.thumbnail}")`;
         } else {
           $('pmCover').style.display = 'none';
+          $('pmAvatar').style.display = 'none';
           $('pmPlaceholder').style.display = 'block';
           $('pmBg').style.backgroundImage = 'none';
         }
       }
+      $('pmWaveTrack').textContent = s.found ? `▶ ${title}` : '▶ Запустить на ПК';
 
       if (typeof data.queueCount === 'number') updateQueueBadge(data.queueCount);
     }
@@ -1106,12 +1176,23 @@
         await api('/api/ym/play', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ trackId: t.id, albumId: t.albumId })
+          body: JSON.stringify({ trackId: t.id, albumId: t.albumId, cover: t.cover || t.coverSmall || '' })
         });
         toast(`Запускаю: ${t.title}`);
-        setTimeout(poll, 700);
+        setTimeout(poll, 900);
+        setTimeout(poll, 2000);
       } catch (e) {
         toast(e.message);
+      }
+    }
+
+    function openTrackSearchFromPlayer() {
+      const q = $('pmTitle').textContent.trim();
+      closePlayerModal();
+      switchTab('search');
+      if (q && q !== 'Нет активного трека') {
+        $('searchInput').value = q;
+        doSearch();
       }
     }
 
@@ -1377,6 +1458,16 @@
         es.onerror = () => { es.close(); setTimeout(connectSse, 2500); };
       } catch {}
     }
+
+    // Hide mini-player & bottom nav while typing so keyboard never overlaps them
+    document.addEventListener('focusin', (e) => {
+      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') && e.target.type !== 'range') {
+        document.body.classList.add('kb-open');
+      }
+    });
+    document.addEventListener('focusout', () => {
+      setTimeout(() => document.body.classList.remove('kb-open'), 120);
+    });
 
     poll();
     connectSse();

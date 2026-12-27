@@ -12,7 +12,7 @@ const DISCOVERY_PORT = Number(process.env.DISCOVERY_PORT || 3848);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const BRIDGE_SCRIPT = path.join(__dirname, 'bridge.ps1');
 const CONFIG_PATH = path.join(__dirname, 'config.json');
-const VERSION = 'бета 1.2';
+const VERSION = 'бета 1.3';
 const STARTED_AT = Date.now();
 
 function saveConfig(cfg) {
@@ -129,6 +129,17 @@ async function fetchFullState(includeThumbForKey = '') {
     const thumbResp = await callBridge({ action: 'state', includeThumb: true });
     cachedThumbKey = thumbResp.state?.thumbKey || state.thumbKey;
     cachedThumbUrl = thumbResp.state?.thumbnail || '';
+
+    // Fallback: if Windows SMTC returned no cover art, fetch HD cover directly from Yandex Music API
+    if (!cachedThumbUrl && state.title) {
+      try {
+        const q = `${state.title} ${state.artist || ''}`.trim();
+        const found = await ym.search(q, 0);
+        if (found.tracks && found.tracks[0] && found.tracks[0].cover) {
+          cachedThumbUrl = found.tracks[0].cover;
+        }
+      } catch {}
+    }
   }
 
   const out = { ...state };
@@ -408,6 +419,20 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/ym/play') {
       const body = await readBody(req);
       const out = ym.launchOnPc(body);
+      // Pre-cache cover if client passed one so full-screen player shows it immediately
+      if (body.cover) {
+        cachedThumbKey = '';
+        cachedThumbUrl = body.cover;
+      }
+      // After opening the track page via yandexmusic://, trigger Play if SMTC didn't start automatically
+      setTimeout(async () => {
+        try {
+          const stResp = await callBridge({ action: 'state', includeThumb: false });
+          if (!stResp.state || stResp.state.status !== 'Playing') {
+            await callBridge({ action: 'play' });
+          }
+        } catch {}
+      }, 1300);
       return sendJson(res, 200, out);
     }
 

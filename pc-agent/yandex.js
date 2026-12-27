@@ -307,11 +307,11 @@ class YandexMusicClient {
   launchOnPc({ trackId, albumId, playlistOwner, playlistKind }) {
     let uri = '';
     if (trackId && albumId) {
-      uri = `yandexmusic://album/${encodeURIComponent(albumId)}/track/${encodeURIComponent(trackId)}`;
+      uri = `yandexmusic://album/${encodeURIComponent(albumId)}/track/${encodeURIComponent(trackId)}?play=true`;
     } else if (trackId) {
-      uri = `yandexmusic://track/${encodeURIComponent(trackId)}`;
+      uri = `yandexmusic://track/${encodeURIComponent(trackId)}?play=true`;
     } else if (playlistOwner && playlistKind) {
-      uri = `yandexmusic://users/${encodeURIComponent(playlistOwner)}/playlists/${encodeURIComponent(playlistKind)}`;
+      uri = `yandexmusic://users/${encodeURIComponent(playlistOwner)}/playlists/${encodeURIComponent(playlistKind)}?play=true`;
     } else {
       throw new Error('Не указан трек или плейлист');
     }
