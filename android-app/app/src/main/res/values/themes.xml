@@ -1,0 +1,9 @@
+<resources>
+    <style name="Theme.YMRemote" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">#0F0F12</item>
+        <item name="android:statusBarColor">#0F0F12</item>
+        <item name="android:navigationBarColor">#0B0B0D</item>
+        <item name="colorPrimary">#FFCC00</item>
+        <item name="colorOnPrimary">#141414</item>
+    </style>
+</resources>
