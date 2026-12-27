@@ -9,7 +9,7 @@ const PORT = Number(process.env.PORT || 3847);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const BRIDGE_SCRIPT = path.join(__dirname, 'bridge.ps1');
 const CONFIG_PATH = path.join(__dirname, 'config.json');
-const VERSION = 'бета 0.4';
+const VERSION = 'бета 0.6';
 
 function loadConfig() {
   let cfg = { pinEnabled: false, pin: '' };
@@ -285,7 +285,7 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && url.pathname === '/api/action') {
       const body = await readBody(req);
-      const allowed = new Set(['toggle', 'play', 'pause', 'next', 'prev', 'volume', 'mute']);
+      const allowed = new Set(['toggle', 'play', 'pause', 'next', 'prev', 'seek', 'volume', 'mute']);
       if (!allowed.has(body.action)) {
         return sendJson(res, 400, { ok: false, error: 'Неизвестное действие' });
       }

@@ -257,7 +257,7 @@
         <span id="dot" class="dot offline"></span>
         <span id="hostLabel">Подключение…</span>
       </div>
-      <span>бета 0.4</span>
+      <span>бета 0.6</span>
     </div>
 
     <div class="cover-wrap">
@@ -273,7 +273,7 @@
       </div>
 
       <div class="progress-box" style="margin-top: 16px;">
-        <div class="bar"><div id="barFill" class="bar-fill"></div></div>
+        <input id="seekSlider" type="range" min="0" max="1000" value="0" style="width:100%; accent-color:#ffffff;" />
         <div class="times">
           <span id="posText">0:00</span>
           <span id="durText">0:00</span>
@@ -309,6 +309,8 @@
   <script>
     let currentThumbKey = '';
     let draggingVol = false;
+    let draggingSeek = false;
+    let currentDurationMs = 0;
     let volTimer = null;
 
     const $ = (id) => document.getElementById(id);
@@ -349,10 +351,13 @@
 
       setPlayingIcon(s.status === 'Playing');
 
-      const pct = s.durationMs > 0 ? Math.min(100, (s.positionMs / s.durationMs) * 100) : 0;
-      $('barFill').style.width = `${pct}%`;
-      $('posText').textContent = fmt(s.positionMs);
-      $('durText').textContent = fmt(s.durationMs);
+      currentDurationMs = s.durationMs || 0;
+      const pct = currentDurationMs > 0 ? Math.min(1000, Math.round((s.positionMs / currentDurationMs) * 1000)) : 0;
+      if (!draggingSeek) {
+        $('seekSlider').value = pct;
+        $('posText').textContent = fmt(s.positionMs);
+      }
+      $('durText').textContent = fmt(currentDurationMs);
 
       if (!draggingVol && typeof s.volume === 'number') {
         $('volSlider').value = s.volume;
@@ -415,8 +420,40 @@
       volTimer = setTimeout(() => sendAction('volume', val), 50);
     });
 
+    const seekSlider = $('seekSlider');
+    seekSlider.addEventListener('pointerdown', () => draggingSeek = true);
+    seekSlider.addEventListener('input', () => {
+      const targetMs = Math.round((Number(seekSlider.value) / 1000) * currentDurationMs);
+      $('posText').textContent = fmt(targetMs);
+    });
+    seekSlider.addEventListener('change', () => {
+      const targetMs = Math.round((Number(seekSlider.value) / 1000) * currentDurationMs);
+      draggingSeek = false;
+      sendAction('seek', targetMs);
+    });
+    seekSlider.addEventListener('pointerup', () => draggingSeek = false);
+    seekSlider.addEventListener('pointercancel', () => draggingSeek = false);
+
+    function connectSse() {
+      try {
+        const es = new EventSource('/api/events');
+        es.addEventListener('state', (ev) => {
+          try {
+            const data = JSON.parse(ev.data);
+            render(data);
+            $('footer').textContent = 'Онлайн · SSE реального времени · без APK';
+          } catch {}
+        });
+        es.onerror = () => {
+          es.close();
+          setTimeout(connectSse, 2500);
+        };
+      } catch {}
+    }
+
     poll();
-    setInterval(poll, 1000);
+    connectSse();
+    setInterval(poll, 3000);
   </script>
 </body>
 </html>

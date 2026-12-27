@@ -4,6 +4,19 @@
 
 ---
 
+## бета 0.6 — 2026-12-27
+- Добавлено **мгновенное обновление через SSE** (`/api/events`) в Android-приложении и локальном веб-пульте (с автоматическим переподключением и запасным поллингом).
+- Добавлена **интерактивная перемотка трека (Seek)**:
+  - В `pc-agent/bridge.ps1` (`TryChangePlaybackPositionAsync`) и `pc-agent/server.js` (`action: "seek"`).
+  - В Android (`progressSeekBar`) и в локальном веб-пульте (`seekSlider`).
+- Добавлено **уведомление-плеер на экране блокировки Android** (`NotificationCompat.MediaStyle` + `MediaActionReceiver`) с обложкой и кнопками Назад / Пуск-Пауза / Вперёд.
+- Добавлено **подключение по SIM-интернету без Vercel и без VPN на телефоне**:
+  - `pc-agent/start-internet.bat` — запуск ПК-агента + защищённого HTTPS-туннеля **Cloudflare Quick Tunnel** (`cloudflared.exe` скачивается автоматически один раз).
+  - В настройках Android-приложения (⚙) поле переименовано в **SIM-интернет (Cloudflare HTTPS или Tailscale)** с автопереключением с Wi-Fi.
+- Обновлена версия Android APK до `0.6-beta` (`versionCode = 6`).
+
+---
+
 ## бета 0.5.1 — 2026-12-27
 - Оформлен репозиторий для удобного использования:
   - Добавлен `.gitignore` (исключены `dist/`, `pc-agent/config.json`, локальные артефакты Gradle).

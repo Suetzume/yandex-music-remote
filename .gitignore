@@ -1,6 +1,7 @@
 # Сборки и локальные файлы
 dist/
 pc-agent/config.json
+pc-agent/cloudflared.exe
 *.log
 .DS_Store
 Thumbs.db

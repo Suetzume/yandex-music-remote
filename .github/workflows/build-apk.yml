@@ -51,7 +51,7 @@ jobs:
       - name: Package artifacts
         run: |
           cp android-app/app/build/outputs/apk/debug/app-debug.apk "YandexMusicRemote-${{ steps.ver.outputs.tag }}.apk"
-          zip -r "pc-agent-${{ steps.ver.outputs.tag }}.zip" pc-agent -x "pc-agent/config.json"
+          zip -r "pc-agent-${{ steps.ver.outputs.tag }}.zip" pc-agent -x "pc-agent/config.json" "pc-agent/cloudflared.exe"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

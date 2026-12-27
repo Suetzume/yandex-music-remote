@@ -283,6 +283,18 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 $s = Get-TargetSession
                 if ($s) { $ok = Await-WinRT ($s.TrySkipPreviousAsync()) ([bool]) } else { $ok = $false; $err = "No media session" }
             }
+            "seek" {
+                $s = Get-TargetSession
+                if ($s) {
+                    $posMs = [int64]$cmd.value
+                    if ($posMs -lt 0) { $posMs = 0 }
+                    $ticks = $posMs * 10000L
+                    $ok = Await-WinRT ($s.TryChangePlaybackPositionAsync($ticks)) ([bool])
+                } else {
+                    $ok = $false
+                    $err = "No media session"
+                }
+            }
             "volume" {
                 $val = [int]$cmd.value
                 [YandexRemoteAudio.MasterVolume]::SetPercent($val)
@@ -296,7 +308,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             }
         }
 
-        if ($action -in @("toggle", "play", "pause", "next", "prev")) {
+        if ($action -in @("toggle", "play", "pause", "next", "prev", "seek")) {
             Start-Sleep -Milliseconds 120
         }
         $state = Get-PlayerState $false

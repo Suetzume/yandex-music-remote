@@ -7,15 +7,15 @@
 [![Android APK](https://img.shields.io/badge/Android-APK%208.0+-FFCC00?logo=android&logoColor=white)](https://github.com/Suetzume/yandex-music-remote/releases/latest)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?logo=windows&logoColor=white)](https://github.com/Suetzume/yandex-music-remote/releases/latest)
 
-**Текущая версия:** `бета 0.5`
+**Текущая версия:** `бета 0.6`
 
 ---
 
 ## Скачать готовые файлы
 
 Перейдите в раздел **[Releases](https://github.com/Suetzume/yandex-music-remote/releases/latest)** и скачайте:
-- **`YandexMusicRemote-beta-0.5.apk`** — приложение для Android (устанавливается напрямую на телефон).
-- **`pc-agent-beta-0.5.zip`** — агент для ПК на Windows (работает без `npm install`).
+- **`YandexMusicRemote-beta-0.6.apk`** — приложение для Android (устанавливается напрямую на телефон).
+- **`pc-agent-beta-0.6.zip`** — агент для ПК на Windows (работает без `npm install`).
 
 ---
 
@@ -44,11 +44,20 @@
 
 ---
 
-## Как управлять вне дома (через интернет)
+## Как управлять по SIM-интернету (вне дома, без Vercel)
+
+### Вариант 1: Без VPN на телефоне (Cloudflare Tunnel) — проще всего
+1. Запусти **`pc-agent/start-internet.bat`** на ПК (при первом запуске сам скачает официальный `cloudflared.exe`).
+2. Скопируй из консоли HTTPS-ссылку вида `https://xxxxx.trycloudflare.com`.
+3. В приложении на телефоне нажми **⚙** → вставь её в поле **SIM-интернет (Cloudflare HTTPS или Tailscale)**.
+4. Приложение само работает по Wi-Fi дома, а через мобильную сеть (LTE/5G) переключается на этот туннель!
+
+> Для безопасности при использовании интернета рекомендуем включить PIN-код в `pc-agent/config.json` (`"pinEnabled": true`).
+
+### Вариант 2: Постоянный IP (Tailscale)
 1. Поставь бесплатный **[Tailscale](https://tailscale.com/)** на ПК и на телефон (один аккаунт).
 2. Скопируй `100.x.x.x` IP твоего ПК из Tailscale.
-3. Вставь `http://100.x.x.x:3847` в поле **Tailscale** в настройках приложения (⚙).  
-Приложение само сначала пробует Wi-Fi (LAN), а если ты не дома — автоматически переключается на Tailscale.
+3. Вставь `http://100.x.x.x:3847` в то же поле в настройках приложения (⚙).
 
 ---
 
