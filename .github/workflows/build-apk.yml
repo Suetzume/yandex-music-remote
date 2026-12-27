@@ -49,7 +49,7 @@ jobs:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/ymremote_release.p12"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "${RUNNER_TEMP}/ymremote_release.p12"
             echo "Keystore decoded for stable in-place updates."
           else
             echo "WARNING: ANDROID_KEYSTORE_BASE64 secret missing; falling back to ephemeral debug keystore."
