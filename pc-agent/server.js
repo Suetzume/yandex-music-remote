@@ -12,7 +12,8 @@ const DISCOVERY_PORT = Number(process.env.DISCOVERY_PORT || 3848);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const BRIDGE_SCRIPT = path.join(__dirname, 'bridge.ps1');
 const CONFIG_PATH = path.join(__dirname, 'config.json');
-const VERSION = 'бета 0.9';
+const VERSION = 'бета 1.0';
+const STARTED_AT = Date.now();
 
 function saveConfig(cfg) {
   try {
@@ -265,6 +266,15 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
+    if (req.method === 'GET' && url.pathname === '/api/health') {
+      return sendJson(res, 200, {
+        ok: true,
+        version: VERSION,
+        bridgeReady,
+        uptimeSec: Math.floor((Date.now() - STARTED_AT) / 1000)
+      });
+    }
+
     if (req.method === 'GET' && url.pathname === '/api/info') {
       return sendJson(res, 200, {
         ok: true,
@@ -395,6 +405,10 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const out = ym.launchOnPc(body);
       return sendJson(res, 200, out);
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/ym/open-app') {
+      return sendJson(res, 200, ym.openApp());
     }
 
     if (req.method === 'GET' && url.pathname === '/api/queue') {

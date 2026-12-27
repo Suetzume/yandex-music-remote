@@ -32,6 +32,8 @@ class YandexMusicClient {
     this.saveConfig = saveConfig;
     this.account = null;
     this.queue = [];
+    this.feedCache = null;
+    this.feedCacheAt = 0;
   }
 
   getToken() {
@@ -44,6 +46,8 @@ class YandexMusicClient {
     cfg.yandexToken = clean;
     this.saveConfig(cfg);
     this.account = null;
+    this.feedCache = null;
+    this.feedCacheAt = 0;
     return clean.length > 0;
   }
 
@@ -63,7 +67,8 @@ class YandexMusicClient {
     const res = await fetch(url, {
       method: opts.method || 'GET',
       headers,
-      body: opts.body
+      body: opts.body,
+      signal: AbortSignal.timeout(8000)
     });
 
     const text = await res.text();
@@ -127,18 +132,25 @@ class YandexMusicClient {
   }
 
   async getFeed() {
+    if (this.feedCache && Date.now() - this.feedCacheAt < 5 * 60 * 1000) {
+      return this.feedCache;
+    }
+
     const uid = this.getToken() ? await this.ensureUid().catch(() => null) : null;
     if (!uid) {
-      // Fallback: chart tracks work even without login!
-      const chart = await this.api('/landing3/chart/world');
+      // Fast public chart (works immediately without login!)
+      const chart = await this.api('/landing3/chart/russia');
       const items = (chart?.chart?.tracks || []).slice(0, 30).map((it) => normalizeTrack(it.track || it)).filter(Boolean);
-      return {
+      const result = {
         authorized: false,
-        title: 'Популярное сейчас',
+        title: 'Чарт и популярное сейчас',
         waveAvailable: false,
         playlists: [],
         tracks: items
       };
+      this.feedCache = result;
+      this.feedCacheAt = Date.now();
+      return result;
     }
 
     const [feed, likesData] = await Promise.all([
@@ -180,13 +192,16 @@ class YandexMusicClient {
       } catch {}
     }
 
-    return {
+    const result = {
       authorized: true,
       title: 'Моя волна и рекомендации',
       waveAvailable: true,
       playlists: generated,
       tracks
     };
+    this.feedCache = result;
+    this.feedCacheAt = Date.now();
+    return result;
   }
 
   async getWaveTracks() {
@@ -277,6 +292,15 @@ class YandexMusicClient {
       body: form.toString()
     });
     return { ok: true, kind, title: meta?.title || 'Плейлист' };
+  }
+
+  openApp() {
+    const child = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', 'yandexmusic://'], {
+      detached: true,
+      stdio: 'ignore'
+    });
+    child.unref();
+    return { ok: true, uri: 'yandexmusic://' };
   }
 
   // Launch track / album / playlist directly in the official Windows Yandex Music app

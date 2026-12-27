@@ -784,7 +784,7 @@
         <button class="icon-btn" onclick="closePlayerModal()" aria-label="Свернуть">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z"/></svg>
         </button>
-        <span style="font-size:12px;color:var(--muted)">Яндекс.Музыка · ПК · бета 0.7</span>
+        <span style="font-size:12px;color:var(--muted)">Яндекс.Музыка · ПК · бета 1.0</span>
         <button class="icon-btn" onclick="switchTab('queue'); closePlayerModal()" aria-label="Очередь">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2z"/></svg>
         </button>
@@ -862,7 +862,8 @@
       <label class="field-label">Токен Яндекс.Музыки (сохраняется только на твоём ПК)</label>
       <input id="ymTokenInput" class="field-input" type="password" placeholder="y0_AgAAAA..." />
       <button class="primary-btn" onclick="saveYmToken()">Сохранить токен</button>
-      <button id="androidConnBtn" class="sheet-btn" style="margin-top:8px;display:none" onclick="window.AndroidApp && window.AndroidApp.openConnectionSettings()">📡 Адрес ПК (Wi-Fi / SIM-интернет)</button>
+      <button class="sheet-btn" style="margin-top:8px" onclick="openPcApp()">🖥 Запустить Яндекс.Музыку на ПК</button>
+      <button id="androidConnBtn" class="sheet-btn" style="margin-top:8px;display:none" onclick="window.AndroidApp && window.AndroidApp.openConnectionSettings()">📡 Адрес ПК (Wi-Fi / Точка доступа / SIM)</button>
       <button class="sheet-btn" style="margin-top:8px;justify-content:center;color:var(--muted)" onclick="closeSheet('settingsSheet')">Закрыть</button>
     </div>
   </div>
@@ -1276,8 +1277,34 @@
       }
     }
 
-    function likeCurrentHint() {
-      toast('Чтобы лайкнуть трек, открой его в Поиске / Главной → ⋮');
+    async function openPcApp() {
+      try {
+        await api('/api/ym/open-app', { method: 'POST' });
+        toast('Открываю Яндекс.Музыку на ПК…');
+        closeSheet('settingsSheet');
+        setTimeout(poll, 2000);
+      } catch (e) {
+        toast(e.message);
+      }
+    }
+
+    async function likeCurrentHint() {
+      const title = $('pmTitle').textContent.trim();
+      const artist = $('pmArtist').textContent.trim();
+      if (!title || title === 'Нет активного трека') return toast('Сейчас ничего не играет');
+      try {
+        const res = await api(`/api/ym/search?q=${encodeURIComponent(title + ' ' + artist)}`);
+        const match = (res.tracks || [])[0];
+        if (!match) return toast('Трек не найден в каталоге');
+        await api('/api/ym/like', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ trackId: match.id, albumId: match.albumId, liked: true })
+        });
+        toast(`❤ В «Мне нравится»: ${match.title}`);
+      } catch (e) {
+        toast(e.message);
+      }
     }
 
     async function openSettings() {

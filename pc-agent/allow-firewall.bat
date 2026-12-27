@@ -1,0 +1,2 @@
+@echo off
+powershell -NoProfile -Command "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile -Command New-NetFirewallRule -DisplayName \"YandexMusicRemote TCP\" -Direction Inbound -Protocol TCP -LocalPort 3847 -Action Allow -Profile Any -ErrorAction SilentlyContinue; New-NetFirewallRule -DisplayName \"YandexMusicRemote UDP\" -Direction Inbound -Protocol UDP -LocalPort 3848 -Action Allow -Profile Any -ErrorAction SilentlyContinue; Write-Host DONE -ForegroundColor Green; Start-Sleep 2'"
