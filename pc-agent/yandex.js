@@ -398,9 +398,14 @@ class YandexMusicClient {
     return this.queue;
   }
 
-  playNextFromQueue() {
+  popNextFromQueue() {
     if (this.queue.length === 0) return null;
-    const next = this.queue.shift();
+    return this.queue.shift();
+  }
+
+  playNextFromQueue() {
+    const next = this.popNextFromQueue();
+    if (!next) return null;
     this.launchOnPc({ trackId: next.id, albumId: next.albumId });
     return next;
   }

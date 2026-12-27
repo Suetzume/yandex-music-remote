@@ -838,7 +838,7 @@
         <button class="icon-btn" onclick="closePlayerModal()" aria-label="Свернуть">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M7.41 8.59 12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z"/></svg>
         </button>
-        <span style="font-size:12px;color:var(--muted)">Яндекс.Музыка · ПК · бета 1.5</span>
+        <span id="pmModeLabel" style="font-size:12px;color:var(--muted)">Яндекс.Музыка · ПК · бета 1.6</span>
         <button class="icon-btn" onclick="switchTab('queue'); closePlayerModal()" aria-label="Очередь">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2z"/></svg>
         </button>
@@ -1038,6 +1038,11 @@
         }
       }
       $('pmWaveTrack').textContent = s.found ? `▶ ${title}` : '▶ Запустить на ПК';
+      if ($('pmModeLabel')) {
+        $('pmModeLabel').textContent = s.localEngine
+          ? 'ПК-движок 320 kbps · бета 1.6'
+          : (s.isYandex ? 'Яндекс.Музыка (ПК) · бета 1.6' : 'ПК · бета 1.6');
+      }
 
       if (typeof data.queueCount === 'number') updateQueueBadge(data.queueCount);
     }
@@ -1136,12 +1141,14 @@
         return openSettings();
       }
       try {
-        toast('Запускаю «Мою волну» на ПК…');
+        toast('Запускаю «Мою волну»…');
         const data = await api('/api/ym/wave');
         const tracks = data.tracks || [];
         if (tracks.length === 0) return toast('Не удалось получить треки волны');
-        await playTrack(tracks[0]);
-        for (let i = 1; i < Math.min(tracks.length, 6); i++) {
+        // Clear old queue and fill with fresh wave tracks so Next/Prev work smoothly forever
+        await api('/api/queue/clear', { method: 'POST' });
+        await playTrack(tracks[0], true);
+        for (let i = 1; i < Math.min(tracks.length, 8); i++) {
           await api('/api/queue/add', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -1170,7 +1177,7 @@
       }
     }
 
-    async function playTrack(t) {
+    async function playTrack(t, fromWave = false) {
       if (!t) return;
       try {
         await api('/api/ym/play', {
@@ -1183,7 +1190,8 @@
             artist: t.artist || '',
             album: t.album || '',
             durationMs: t.durationMs || 0,
-            cover: t.cover || t.coverSmall || ''
+            cover: t.cover || t.coverSmall || '',
+            fromWave: !!fromWave
           })
         });
         toast(`Запускаю: ${t.title}`);

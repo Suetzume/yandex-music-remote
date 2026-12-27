@@ -13,9 +13,13 @@ const DISCOVERY_PORT = Number(process.env.DISCOVERY_PORT || 3848);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const BRIDGE_SCRIPT = path.join(__dirname, 'bridge.ps1');
 const CONFIG_PATH = path.join(__dirname, 'config.json');
-const VERSION = 'бета 1.5';
+const VERSION = 'бета 1.6';
 const STARTED_AT = Date.now();
 let localAudioSlot = 0;
+let currentLocalTrack = null;
+const playHistory = [];
+let waveModeActive = false;
+let isAdvancingQueue = false;
 
 function saveConfig(cfg) {
   try {
@@ -125,7 +129,7 @@ function callBridge(payload) {
   });
 }
 
-async function playTrackViaLocalEngine(track) {
+async function playTrackViaLocalEngine(track, pushHistory = true) {
   const trackId = String(track.trackId || track.id || '').trim();
   if (!trackId) throw new Error('Не указан trackId');
   const stream = await ym.getStreamUrl(trackId);
@@ -136,21 +140,68 @@ async function playTrackViaLocalEngine(track) {
   const tempPath = path.join(os.tmpdir(), `ymremote_track_${localAudioSlot}.mp3`);
   fs.writeFileSync(tempPath, buf);
 
-  if (track.cover) {
-    cachedThumbKey = `local|${trackId}|${track.title || ''}|${track.artist || ''}`;
-    cachedThumbUrl = track.cover;
+  if (pushHistory && currentLocalTrack && currentLocalTrack.trackId !== trackId) {
+    playHistory.push(currentLocalTrack);
+    if (playHistory.length > 30) playHistory.shift();
+  }
+  currentLocalTrack = {
+    trackId,
+    id: trackId,
+    albumId: String(track.albumId || ''),
+    title: String(track.title || 'Без названия'),
+    artist: String(track.artist || ''),
+    album: String(track.album || ''),
+    durationMs: Number(track.durationMs || 0),
+    cover: String(track.cover || track.coverSmall || '')
+  };
+
+  if (currentLocalTrack.cover) {
+    cachedThumbKey = `local|${trackId}|${currentLocalTrack.title}|${currentLocalTrack.artist}`;
+    cachedThumbUrl = currentLocalTrack.cover;
   }
 
   const resp = await callBridge({
     action: 'playfile',
     path: tempPath,
     trackId,
-    title: String(track.title || 'Без названия'),
-    artist: String(track.artist || ''),
-    album: String(track.album || ''),
-    durationMs: Number(track.durationMs || 0)
+    title: currentLocalTrack.title,
+    artist: currentLocalTrack.artist,
+    album: currentLocalTrack.album,
+    durationMs: currentLocalTrack.durationMs
   });
   return { ok: true, method: 'local-320kbps', bitrate: stream.bitrate, state: resp.state };
+}
+
+async function advanceFromQueue() {
+  if (isAdvancingQueue) return null;
+  isAdvancingQueue = true;
+  try {
+    // Auto-refill queue when in "My Wave" mode and queue runs low
+    if (waveModeActive && ym.getQueue().length <= 2 && config.yandexToken) {
+      try {
+        const more = await ym.getWaveTracks();
+        for (const t of more.slice(0, 6)) {
+          ym.addToQueue(t, false);
+        }
+      } catch {}
+    }
+
+    const next = ym.popNextFromQueue();
+    if (!next) return null;
+
+    if (config.yandexToken) {
+      const playRes = await playTrackViaLocalEngine(next, true);
+      const fullState = await fetchFullState('');
+      lastStateObj = fullState;
+      broadcastSse({ ok: true, host: os.hostname(), version: VERSION, state: fullState, queueCount: ym.getQueue().length });
+      return { queued: next, playRes, state: fullState };
+    } else {
+      ym.launchOnPc({ trackId: next.id, albumId: next.albumId });
+      return { queued: next };
+    }
+  } finally {
+    isAdvancingQueue = false;
+  }
 }
 
 async function fetchFullState(includeThumbForKey = '') {
@@ -221,17 +272,12 @@ function startWatcher() {
         broadcastSse({ ok: true, host: os.hostname(), version: VERSION, state, queueCount: ym.getQueue().length });
       }
 
-      // Smart Queue auto-advance near end of track
-      if (
-        state.found &&
-        state.status === 'Playing' &&
-        state.durationMs > 10000 &&
-        state.durationMs - state.positionMs <= 1600 &&
-        ym.getQueue().length > 0 &&
-        state.thumbKey !== lastAutoAdvanceKey
-      ) {
+      // Smart Queue auto-advance on track end (works for both MCI local engine and SMTC!)
+      const nearEnd = state.found && state.status === 'Playing' && state.durationMs > 10000 && (state.durationMs - state.positionMs <= 1600);
+      const localFinished = state.found && state.localEngine && state.ended;
+      if ((nearEnd || localFinished) && (ym.getQueue().length > 0 || waveModeActive) && state.thumbKey !== lastAutoAdvanceKey) {
         lastAutoAdvanceKey = state.thumbKey;
-        ym.playNextFromQueue();
+        advanceFromQueue().catch((e) => console.error('[AutoAdvance]', e.message));
       }
     } catch {}
   }, 500);
@@ -371,10 +417,22 @@ const server = http.createServer(async (req, res) => {
       if (!allowed.has(body.action)) {
         return sendJson(res, 400, { ok: false, error: 'Неизвестное действие' });
       }
-      // If user hits Next and local Queue is non-empty, play next track from Queue!
-      if (body.action === 'next' && ym.getQueue().length > 0) {
-        const queued = ym.playNextFromQueue();
-        return sendJson(res, 200, { ok: true, queued, queue: ym.getQueue() });
+      // If user hits Next and local Queue / My Wave has tracks, play next via 320kbps MCI engine!
+      if (body.action === 'next' && (ym.getQueue().length > 0 || waveModeActive)) {
+        const adv = await advanceFromQueue();
+        if (adv) {
+          return sendJson(res, 200, { ok: true, queued: adv.queued, state: adv.state, queue: ym.getQueue() });
+        }
+      }
+      // If user hits Prev and we have local playback history, play previous track!
+      if (body.action === 'prev' && lastStateObj?.localEngine && playHistory.length > 0) {
+        const prevTrack = playHistory.pop();
+        if (currentLocalTrack) ym.addToQueue(currentLocalTrack, true);
+        const playRes = await playTrackViaLocalEngine(prevTrack, false);
+        const fullState = await fetchFullState('');
+        lastStateObj = fullState;
+        broadcastSse({ ok: true, host: os.hostname(), version: VERSION, state: fullState, queueCount: ym.getQueue().length });
+        return sendJson(res, 200, { ok: true, queued: prevTrack, state: fullState, queue: ym.getQueue() });
       }
       // If user hits Play/Toggle and no media session exists, open Yandex Music on PC automatically!
       if ((body.action === 'toggle' || body.action === 'play') && (!lastStateObj || !lastStateObj.found)) {
@@ -415,6 +473,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'GET' && url.pathname === '/api/ym/wave') {
+      waveModeActive = true;
       const tracks = await ym.getWaveTracks();
       return sendJson(res, 200, { ok: true, tracks });
     }
@@ -450,7 +509,12 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && url.pathname === '/api/ym/play') {
       const body = await readBody(req);
-      // Primary: built-in 320kbps Windows MediaPlayer engine — plays ANY searched track instantaneously!
+      if (body.fromWave) {
+        waveModeActive = true;
+      } else {
+        waveModeActive = false;
+      }
+      // Primary: built-in 320kbps Windows MCI engine — plays ANY searched track instantaneously!
       if (config.yandexToken && (body.trackId || body.id)) {
         try {
           const playRes = await playTrackViaLocalEngine(body);
@@ -499,8 +563,8 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/queue/play-next') {
-      const queued = ym.playNextFromQueue();
-      return sendJson(res, 200, { ok: true, queued, queue: ym.getQueue() });
+      const adv = await advanceFromQueue();
+      return sendJson(res, 200, { ok: true, queued: adv?.queued || null, state: adv?.state, queue: ym.getQueue() });
     }
 
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {

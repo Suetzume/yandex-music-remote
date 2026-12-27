@@ -7,15 +7,15 @@
 [![Android APK](https://img.shields.io/badge/Android-APK%208.0+-FFCC00?logo=android&logoColor=white)](https://github.com/Suetzume/yandex-music-remote/releases/latest)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-0078D6?logo=windows&logoColor=white)](https://github.com/Suetzume/yandex-music-remote/releases/latest)
 
-**Текущая версия:** `бета 1.5`
+**Текущая версия:** `бета 1.6`
 
 ---
 
 ## Скачать готовые файлы
 
 Перейдите в раздел **[Releases](https://github.com/Suetzume/yandex-music-remote/releases/latest)** и скачайте:
-- **`YandexMusicRemote-beta-1.5.apk`** — приложение для Android (ставится поверх `1.1+` без удаления!).
-- **`pc-agent-beta-1.5.zip`** — агент для ПК на Windows (работает в фоне без открытых окон `cmd`).
+- **`YandexMusicRemote-beta-1.6.apk`** — приложение для Android (ставится поверх `1.1+` без удаления!).
+- **`pc-agent-beta-1.6.zip`** — агент для ПК на Windows (работает в фоне без открытых окон `cmd`).
 
 ---
 
