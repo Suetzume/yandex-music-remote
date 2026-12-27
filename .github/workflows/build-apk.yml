@@ -30,7 +30,7 @@ jobs:
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
             echo "tag=${GITHUB_REF_NAME}" >> "$GITHUB_OUTPUT"
           else
-            echo "tag=beta-0.5" >> "$GITHUB_OUTPUT"
+            echo "tag=beta-1.1" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Set up JDK 17
@@ -44,8 +44,24 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK
+      - name: Decode permanent signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/ymremote_release.p12"
+            echo "Keystore decoded for stable in-place updates."
+          else
+            echo "WARNING: ANDROID_KEYSTORE_BASE64 secret missing; falling back to ephemeral debug keystore."
+          fi
+
+      - name: Build Signed APK
         working-directory: android-app
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/ymremote_release.p12
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle assembleDebug --no-daemon
 
       - name: Package artifacts

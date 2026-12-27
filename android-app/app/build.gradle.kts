@@ -11,13 +11,33 @@ android {
         applicationId = "ru.suetzume.ymremote"
         minSdk = 26
         targetSdk = 34
-        versionCode = 10
-        versionName = "1.0-beta"
+        versionCode = 11
+        versionName = "1.1-beta"
+    }
+
+    val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+    val hasStableKeystore = !keystorePath.isNullOrBlank() && file(keystorePath).exists()
+
+    signingConfigs {
+        if (hasStableKeystore) {
+            create("stable") {
+                storeFile = file(keystorePath!!)
+                storeType = "PKCS12"
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = if (hasStableKeystore) {
+                signingConfigs.getByName("stable")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -25,6 +45,9 @@ android {
         }
         debug {
             applicationIdSuffix = ""
+            if (hasStableKeystore) {
+                signingConfig = signingConfigs.getByName("stable")
+            }
         }
     }
 
