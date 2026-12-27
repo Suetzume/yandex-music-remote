@@ -2,20 +2,46 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 
 const PORT = Number(process.env.PORT || 3847);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const BRIDGE_SCRIPT = path.join(__dirname, 'bridge.ps1');
+const CONFIG_PATH = path.join(__dirname, 'config.json');
+const VERSION = 'бета 0.4';
+
+function loadConfig() {
+  let cfg = { pinEnabled: false, pin: '' };
+  try {
+    if (fs.existsSync(CONFIG_PATH)) {
+      cfg = { ...cfg, ...JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')) };
+    }
+  } catch {}
+  if (!cfg.pin || !/^\d{4,8}$/.test(String(cfg.pin))) {
+    cfg.pin = String(crypto.randomInt(1000, 10000));
+  }
+  try {
+    fs.writeFileSync(CONFIG_PATH, JSON.stringify(cfg, null, 2), 'utf8');
+  } catch {}
+  return cfg;
+}
+
+const config = loadConfig();
 
 let bridgeReady = false;
 let reqCounter = 1;
 const pending = new Map();
 let stdoutBuffer = '';
 
-// Cache last thumbnail per track key so polling stays fast & lightweight
+// Cache last thumbnail per track key
 let cachedThumbKey = '';
 let cachedThumbUrl = '';
+let lastStateJson = '';
+let lastStateObj = null;
+
+// SSE subscribers for instant real-time updates
+const sseClients = new Set();
 
 const ps = spawn('powershell.exe', [
   '-NoProfile',
@@ -38,6 +64,7 @@ ps.stdout.on('data', (chunk) => {
       if (msg.ready) {
         bridgeReady = true;
         console.log('[SMTC] Мост Windows SMTC + громкость готов.');
+        startWatcher();
         continue;
       }
       if (msg.id && pending.has(msg.id)) {
@@ -47,7 +74,7 @@ ps.stdout.on('data', (chunk) => {
         resolve(msg);
       }
     } catch (err) {
-      console.error('[SMTC] Ошибка разбора JSON:', err.message, line.slice(0, 120));
+      console.error('[SMTC] Ошибка разбора JSON:', err.message);
     }
   }
 });
@@ -84,6 +111,66 @@ function callBridge(payload) {
   });
 }
 
+async function fetchFullState(includeThumbForKey = '') {
+  const firstResp = await callBridge({ action: 'state', includeThumb: false });
+  const state = firstResp.state || {};
+
+  if (state.thumbKey && state.thumbKey !== cachedThumbKey) {
+    const thumbResp = await callBridge({ action: 'state', includeThumb: true });
+    cachedThumbKey = thumbResp.state?.thumbKey || state.thumbKey;
+    cachedThumbUrl = thumbResp.state?.thumbnail || '';
+  }
+
+  const out = { ...state };
+  if (out.thumbKey && out.thumbKey !== includeThumbForKey) {
+    out.thumbnail = cachedThumbUrl;
+  } else if (out.thumbKey && out.thumbKey === includeThumbForKey) {
+    out.thumbnailUnchanged = true;
+    delete out.thumbnail;
+  }
+  return out;
+}
+
+function broadcastSse(payloadObj) {
+  if (sseClients.size === 0) return;
+  const data = `event: state\ndata: ${JSON.stringify(payloadObj)}\n\n`;
+  for (const client of sseClients) {
+    try {
+      client.write(data);
+    } catch {
+      sseClients.delete(client);
+    }
+  }
+}
+
+let watcherTimer = null;
+function startWatcher() {
+  if (watcherTimer) return;
+  watcherTimer = setInterval(async () => {
+    if (!bridgeReady || sseClients.size === 0) return;
+    try {
+      const state = await fetchFullState(lastStateObj?.thumbKey || '');
+      const compareObj = {
+        found: state.found,
+        title: state.title,
+        artist: state.artist,
+        status: state.status,
+        volume: state.volume,
+        muted: state.muted,
+        posSec: Math.floor((state.positionMs || 0) / 1000),
+        durationMs: state.durationMs,
+        thumbKey: state.thumbKey
+      };
+      const nextJson = JSON.stringify(compareObj);
+      if (nextJson !== lastStateJson) {
+        lastStateJson = nextJson;
+        lastStateObj = state;
+        broadcastSse({ ok: true, host: os.hostname(), version: VERSION, state });
+      }
+    } catch {}
+  }, 500);
+}
+
 function getNetworkAddresses() {
   const nets = os.networkInterfaces();
   const lan = [];
@@ -99,6 +186,12 @@ function getNetworkAddresses() {
     }
   }
   return { lan, tailscale };
+}
+
+function isAuthorized(req, url) {
+  if (!config.pinEnabled) return true;
+  const supplied = req.headers['x-pin'] || url.searchParams.get('pin') || '';
+  return String(supplied) === String(config.pin);
 }
 
 function sendJson(res, status, obj) {
@@ -134,41 +227,60 @@ function readBody(req) {
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
 
-  // CORS for quick local experiments
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Pin');
   if (req.method === 'OPTIONS') {
     res.writeHead(204);
     return res.end();
   }
 
   try {
-    if (req.method === 'GET' && url.pathname === '/api/state') {
-      const clientThumbKey = url.searchParams.get('thumbKey') || '';
-      const firstResp = await callBridge({ action: 'state', includeThumb: false });
-      const state = firstResp.state || {};
-
-      // Fetch thumbnail only when track changed
-      if (state.thumbKey && state.thumbKey !== cachedThumbKey) {
-        const thumbResp = await callBridge({ action: 'state', includeThumb: true });
-        cachedThumbKey = thumbResp.state?.thumbKey || state.thumbKey;
-        cachedThumbUrl = thumbResp.state?.thumbnail || '';
-      }
-
-      if (state.thumbKey && state.thumbKey !== clientThumbKey) {
-        state.thumbnail = cachedThumbUrl;
-      } else if (state.thumbKey === clientThumbKey) {
-        state.thumbnailUnchanged = true;
-        delete state.thumbnail;
-      }
-
+    if (req.method === 'GET' && url.pathname === '/api/info') {
       return sendJson(res, 200, {
         ok: true,
         host: os.hostname(),
-        version: 'бета 0.3',
+        version: VERSION,
+        port: PORT,
+        pinEnabled: !!config.pinEnabled,
+        addresses: getNetworkAddresses()
+      });
+    }
+
+    if (url.pathname.startsWith('/api/') && !isAuthorized(req, url)) {
+      return sendJson(res, 401, { ok: false, error: 'Неверный PIN-код', pinRequired: true });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/state') {
+      const clientThumbKey = url.searchParams.get('thumbKey') || '';
+      const state = await fetchFullState(clientThumbKey);
+      return sendJson(res, 200, {
+        ok: true,
+        host: os.hostname(),
+        version: VERSION,
         state
       });
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/events') {
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive'
+      });
+      res.write(': connected\n\n');
+      sseClients.add(res);
+
+      // Push initial state right away
+      try {
+        const state = await fetchFullState('');
+        res.write(`event: state\ndata: ${JSON.stringify({ ok: true, host: os.hostname(), version: VERSION, state })}\n\n`);
+      } catch {}
+
+      req.on('close', () => {
+        sseClients.delete(res);
+      });
+      return;
     }
 
     if (req.method === 'POST' && url.pathname === '/api/action') {
@@ -178,17 +290,12 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { ok: false, error: 'Неизвестное действие' });
       }
       const resp = await callBridge({ action: body.action, value: body.value });
+      if (resp.state) {
+        const fullState = await fetchFullState(lastStateObj?.thumbKey || '');
+        lastStateObj = fullState;
+        broadcastSse({ ok: true, host: os.hostname(), version: VERSION, state: fullState });
+      }
       return sendJson(res, 200, resp);
-    }
-
-    if (req.method === 'GET' && url.pathname === '/api/info') {
-      return sendJson(res, 200, {
-        ok: true,
-        host: os.hostname(),
-        version: 'бета 0.3',
-        port: PORT,
-        addresses: getNetworkAddresses()
-      });
     }
 
     if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
@@ -208,23 +315,26 @@ server.listen(PORT, '0.0.0.0', () => {
   const { lan, tailscale } = getNetworkAddresses();
   console.log('');
   console.log('===============================================');
-  console.log('  Yandex Music Remote — ПК-агент (бета 0.3)');
+  console.log(`  Yandex Music Remote — ПК-агент (${VERSION})`);
   console.log('===============================================');
   console.log(`  На этом ПК:   http://localhost:${PORT}`);
-  if (lan.length) {
-    for (const a of lan) {
-      console.log(`  Wi-Fi (LAN):  http://${a.ip}:${PORT}  (${a.name})`);
-    }
+  for (const a of lan) {
+    console.log(`  Wi-Fi (LAN):  http://${a.ip}:${PORT}  (${a.name})`);
   }
   if (tailscale.length) {
     for (const a of tailscale) {
       console.log(`  Tailscale:    http://${a.ip}:${PORT}  (${a.name})`);
     }
   } else {
-    console.log('  Tailscale:    не обнаружен (для доступа вне дома)');
+    console.log('  Tailscale:    не обнаружен (нужен для доступа вне дома)');
+  }
+  if (config.pinEnabled) {
+    console.log(`  PIN-код:      ${config.pin}  (защита включена в config.json)`);
+  } else {
+    console.log(`  PIN-код:      выключен (включить: pc-agent/config.json)`);
   }
   console.log('===============================================');
-  console.log('  Открой ссылку на телефоне для быстрой проверки!');
+  console.log('  SSE-поток активен: /api/events');
   console.log('');
 });
 
