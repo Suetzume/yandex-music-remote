@@ -6,13 +6,14 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { YandexMusicClient } = require('./yandex');
+const { YnisonClient } = require('./ynison');
 
 const PORT = Number(process.env.PORT || 3847);
 const DISCOVERY_PORT = Number(process.env.DISCOVERY_PORT || 3848);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const BRIDGE_SCRIPT = path.join(__dirname, 'bridge.ps1');
 const CONFIG_PATH = path.join(__dirname, 'config.json');
-const VERSION = 'бета 1.3';
+const VERSION = 'бета 1.4';
 const STARTED_AT = Date.now();
 
 function saveConfig(cfg) {
@@ -37,6 +38,7 @@ function loadConfig() {
 
 const config = loadConfig();
 const ym = new YandexMusicClient(() => config, saveConfig);
+const ynison = new YnisonClient(() => config.yandexToken);
 let lastAutoAdvanceKey = '';
 
 let bridgeReady = false;
@@ -418,13 +420,24 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && url.pathname === '/api/ym/play') {
       const body = await readBody(req);
-      const out = ym.launchOnPc(body);
       // Pre-cache cover if client passed one so full-screen player shows it immediately
       if (body.cover) {
         cachedThumbKey = '';
         cachedThumbUrl = body.cover;
       }
-      // After opening the track page via yandexmusic://, trigger Play if SMTC didn't start automatically
+
+      // Primary: real Yandex Music Connect (Ynison) — switches track & starts playing immediately!
+      if (config.yandexToken && (body.trackId || body.id)) {
+        try {
+          const yRes = await ynison.playTrack(body);
+          return sendJson(res, 200, yRes);
+        } catch (err) {
+          console.error('[Ynison] fallback to URI:', err.message);
+        }
+      }
+
+      // Fallback: open via yandexmusic:// protocol + delayed Play
+      const out = ym.launchOnPc(body);
       setTimeout(async () => {
         try {
           const stResp = await callBridge({ action: 'state', includeThumb: false });
@@ -434,6 +447,11 @@ const server = http.createServer(async (req, res) => {
         } catch {}
       }, 1300);
       return sendJson(res, 200, out);
+    }
+
+    if (req.method === 'GET' && url.pathname === '/api/ym/devices') {
+      const devs = await ynison.getActiveDevices();
+      return sendJson(res, 200, { ok: true, ...devs });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/ym/open-app') {
