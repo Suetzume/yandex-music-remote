@@ -113,6 +113,27 @@ namespace YandexRemoteAudio {
 
 Add-Type -TypeDefinition $audioCode -Language CSharp
 
+# Global hardware media key fallback (VK_MEDIA_PLAY_PAUSE = 0xB3, NEXT = 0xB0, PREV = 0xB1)
+$mediaKeyCode = @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace YandexRemoteMediaKeys {
+    public static class MediaKeys {
+        [DllImport("user32.dll")]
+        private static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
+
+        private const uint KEYEVENTF_KEYUP = 0x0002;
+
+        public static void Press(byte vk) {
+            keybd_event(vk, 0, 0, UIntPtr.Zero);
+            keybd_event(vk, 0, KEYEVENTF_KEYUP, UIntPtr.Zero);
+        }
+    }
+}
+'@
+Add-Type -TypeDefinition $mediaKeyCode -Language CSharp
+
 $manager = Await-WinRT ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager]::RequestAsync()) ([Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager])
 
 $lastThumbKey = ""
@@ -275,23 +296,68 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             }
             "toggle" {
                 $s = Get-TargetSession
-                if ($s) { $ok = Await-WinRT ($s.TryTogglePlayPauseAsync()) ([bool]) } else { $ok = $false; $err = "No media session" }
+                if ($s) {
+                    $ok = Await-WinRT ($s.TryTogglePlayPauseAsync()) ([bool])
+                    if (-not $ok) {
+                        [YandexRemoteMediaKeys.MediaKeys]::Press(0xB3)
+                        $ok = $true
+                    }
+                } else {
+                    [YandexRemoteMediaKeys.MediaKeys]::Press(0xB3)
+                    $ok = $true
+                }
             }
             "play" {
                 $s = Get-TargetSession
-                if ($s) { $ok = Await-WinRT ($s.TryPlayAsync()) ([bool]) } else { $ok = $false; $err = "No media session" }
+                if ($s) {
+                    $ok = Await-WinRT ($s.TryPlayAsync()) ([bool])
+                    if (-not $ok) {
+                        [YandexRemoteMediaKeys.MediaKeys]::Press(0xB3)
+                        $ok = $true
+                    }
+                } else {
+                    [YandexRemoteMediaKeys.MediaKeys]::Press(0xB3)
+                    $ok = $true
+                }
             }
             "pause" {
                 $s = Get-TargetSession
-                if ($s) { $ok = Await-WinRT ($s.TryPauseAsync()) ([bool]) } else { $ok = $false; $err = "No media session" }
+                if ($s) {
+                    $ok = Await-WinRT ($s.TryPauseAsync()) ([bool])
+                    if (-not $ok) {
+                        [YandexRemoteMediaKeys.MediaKeys]::Press(0xB3)
+                        $ok = $true
+                    }
+                } else {
+                    $ok = $false
+                    $err = "No media session"
+                }
             }
             "next" {
                 $s = Get-TargetSession
-                if ($s) { $ok = Await-WinRT ($s.TrySkipNextAsync()) ([bool]) } else { $ok = $false; $err = "No media session" }
+                if ($s) {
+                    $ok = Await-WinRT ($s.TrySkipNextAsync()) ([bool])
+                    if (-not $ok) {
+                        [YandexRemoteMediaKeys.MediaKeys]::Press(0xB0)
+                        $ok = $true
+                    }
+                } else {
+                    [YandexRemoteMediaKeys.MediaKeys]::Press(0xB0)
+                    $ok = $true
+                }
             }
             "prev" {
                 $s = Get-TargetSession
-                if ($s) { $ok = Await-WinRT ($s.TrySkipPreviousAsync()) ([bool]) } else { $ok = $false; $err = "No media session" }
+                if ($s) {
+                    $ok = Await-WinRT ($s.TrySkipPreviousAsync()) ([bool])
+                    if (-not $ok) {
+                        [YandexRemoteMediaKeys.MediaKeys]::Press(0xB1)
+                        $ok = $true
+                    }
+                } else {
+                    [YandexRemoteMediaKeys.MediaKeys]::Press(0xB1)
+                    $ok = $true
+                }
             }
             "seek" {
                 $s = Get-TargetSession

@@ -11,8 +11,8 @@ android {
         applicationId = "ru.suetzume.ymremote"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "1.1-beta"
+        versionCode = 12
+        versionName = "1.2-beta"
     }
 
     val keystorePath = System.getenv("ANDROID_KEYSTORE_PATH")

@@ -12,7 +12,7 @@ const DISCOVERY_PORT = Number(process.env.DISCOVERY_PORT || 3848);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const BRIDGE_SCRIPT = path.join(__dirname, 'bridge.ps1');
 const CONFIG_PATH = path.join(__dirname, 'config.json');
-const VERSION = 'бета 1.0';
+const VERSION = 'бета 1.2';
 const STARTED_AT = Date.now();
 
 function saveConfig(cfg) {
@@ -332,6 +332,10 @@ const server = http.createServer(async (req, res) => {
       if (body.action === 'next' && ym.getQueue().length > 0) {
         const queued = ym.playNextFromQueue();
         return sendJson(res, 200, { ok: true, queued, queue: ym.getQueue() });
+      }
+      // If user hits Play/Toggle and no media session exists, open Yandex Music on PC automatically!
+      if ((body.action === 'toggle' || body.action === 'play') && (!lastStateObj || !lastStateObj.found)) {
+        try { ym.openApp(); } catch {}
       }
       const resp = await callBridge({ action: body.action, value: body.value });
       if (resp.state) {

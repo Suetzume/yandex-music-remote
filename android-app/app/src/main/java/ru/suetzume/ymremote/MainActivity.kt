@@ -108,7 +108,8 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 if (url != null && url.startsWith("http")) {
                     offlineOverlay.visibility = View.GONE
-                    connFab.visibility = View.VISIBLE
+                    // Keep connFab hidden when UI loads cleanly — connection settings live inside the gear menu
+                    connFab.visibility = View.GONE
                 }
             }
 
