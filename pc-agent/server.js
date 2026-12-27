@@ -1,4 +1,5 @@
 const http = require('node:http');
+const dgram = require('node:dgram');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -7,10 +8,11 @@ const { spawn } = require('node:child_process');
 const { YandexMusicClient } = require('./yandex');
 
 const PORT = Number(process.env.PORT || 3847);
+const DISCOVERY_PORT = Number(process.env.DISCOVERY_PORT || 3848);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const BRIDGE_SCRIPT = path.join(__dirname, 'bridge.ps1');
 const CONFIG_PATH = path.join(__dirname, 'config.json');
-const VERSION = 'бета 0.7';
+const VERSION = 'бета 0.9';
 
 function saveConfig(cfg) {
   try {
@@ -194,18 +196,25 @@ function startWatcher() {
 function getNetworkAddresses() {
   const nets = os.networkInterfaces();
   const lan = [];
+  const hotspot = [];
   const tailscale = [];
   for (const name of Object.keys(nets)) {
     for (const net of nets[name] || []) {
       if (net.family !== 'IPv4' || net.internal) continue;
       if (net.address.startsWith('100.')) {
         tailscale.push({ name, ip: net.address });
+      } else if (
+        net.address.startsWith('192.168.43.') ||
+        net.address.startsWith('172.20.10.') ||
+        net.address.startsWith('192.168.137.')
+      ) {
+        hotspot.push({ name, ip: net.address });
       } else {
         lan.push({ name, ip: net.address });
       }
     }
   }
-  return { lan, tailscale };
+  return { lan, hotspot, tailscale };
 }
 
 function isAuthorized(req, url) {
@@ -428,37 +437,60 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  const { lan, tailscale } = getNetworkAddresses();
+  const { lan, hotspot, tailscale } = getNetworkAddresses();
   console.log('');
   console.log('===============================================');
   console.log(`  Yandex Music Remote — ПК-агент (${VERSION})`);
   console.log('===============================================');
-  console.log(`  На этом ПК:   http://localhost:${PORT}`);
+  console.log(`  На этом ПК:      http://localhost:${PORT}`);
   for (const a of lan) {
-    console.log(`  Wi-Fi (LAN):  http://${a.ip}:${PORT}  (${a.name})`);
+    console.log(`  Wi-Fi (LAN):     http://${a.ip}:${PORT}  (${a.name})`);
+  }
+  for (const a of hotspot) {
+    console.log(`  Точка доступа:   http://${a.ip}:${PORT}  (${a.name})`);
   }
   if (tailscale.length) {
     for (const a of tailscale) {
-      console.log(`  Tailscale:    http://${a.ip}:${PORT}  (${a.name})`);
+      console.log(`  Tailscale:       http://${a.ip}:${PORT}  (${a.name})`);
     }
   } else {
-    console.log('  Tailscale:    не обнаружен (нужен для доступа вне дома)');
+    console.log('  Tailscale:       не обнаружен');
   }
   if (config.pinEnabled) {
-    console.log(`  PIN-код:      ${config.pin}  (защита включена в config.json)`);
+    console.log(`  PIN-код:         ${config.pin}  (защита включена в config.json)`);
   } else {
-    console.log(`  PIN-код:      выключен (включить: pc-agent/config.json)`);
+    console.log('  PIN-код:         выключен (включить: pc-agent/config.json)');
   }
+  console.log(`  Автопоиск UDP:   порт ${DISCOVERY_PORT} (Wi-Fi и Точка доступа)`);
   console.log('===============================================');
   console.log('  SSE-поток активен: /api/events');
   console.log('');
 });
 
+// UDP discovery responder for automatic connection on Wi-Fi and phone Hotspot
+const discoverySocket = dgram.createSocket('udp4');
+discoverySocket.on('message', (msg, rinfo) => {
+  if (msg.toString('utf8').trim() === 'YM_REMOTE_DISCOVER') {
+    const reply = JSON.stringify({
+      ok: true,
+      service: 'yandex-music-remote',
+      host: os.hostname(),
+      port: PORT,
+      version: VERSION
+    });
+    discoverySocket.send(reply, rinfo.port, rinfo.address);
+  }
+});
+discoverySocket.on('error', () => {});
+discoverySocket.bind(DISCOVERY_PORT, '0.0.0.0');
+
 process.on('SIGINT', () => {
+  try { discoverySocket.close(); } catch {}
   ps.kill();
   process.exit(0);
 });
 process.on('SIGTERM', () => {
+  try { discoverySocket.close(); } catch {}
   ps.kill();
   process.exit(0);
 });

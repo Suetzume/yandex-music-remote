@@ -21,7 +21,12 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import org.json.JSONObject
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.NetworkInterface
 import java.net.URL
 import java.util.concurrent.Executors
 
@@ -43,6 +48,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun getLanUrl(): String =
         normalizeUrl(prefs.getString("lan_url", "http://192.168.0.16:3847") ?: "")
+
+    private fun getHotspotUrl(): String =
+        normalizeUrl(prefs.getString("hotspot_url", "") ?: "")
 
     private fun getRemoteUrl(): String {
         val current = prefs.getString("remote_url", "") ?: ""
@@ -90,7 +98,7 @@ class MainActivity : AppCompatActivity() {
             mediaPlaybackRequiresUserGesture = false
             cacheMode = WebSettings.LOAD_DEFAULT
             mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-            userAgentString = "$userAgentString YandexMusicRemoteAndroid/0.8"
+            userAgentString = "$userAgentString YandexMusicRemoteAndroid/0.9"
         }
         webView.setBackgroundColor(Color.BLACK)
         webView.addJavascriptInterface(NativeBridge(), "AndroidApp")
@@ -135,43 +143,112 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun checkUrlAlive(baseUrl: String, timeoutMs: Int = 1400): Boolean {
+        return try {
+            val conn = (URL("$baseUrl/api/info").openConnection() as HttpURLConnection).apply {
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                requestMethod = "GET"
+            }
+            val code = conn.responseCode
+            conn.disconnect()
+            code in 200..299
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun discoverPcViaUdp(): String? {
+        var socket: DatagramSocket? = null
+        return try {
+            socket = DatagramSocket().apply {
+                broadcast = true
+                soTimeout = 1300
+            }
+            val payload = "YM_REMOTE_DISCOVER".toByteArray(Charsets.UTF_8)
+
+            // Global broadcast
+            try {
+                socket.send(DatagramPacket(payload, payload.size, InetAddress.getByName("255.255.255.255"), 3848))
+            } catch (_: Exception) {}
+
+            // Per-interface broadcast (critical for Android Hotspot / tethering!)
+            try {
+                val ifaces = NetworkInterface.getNetworkInterfaces()
+                while (ifaces != null && ifaces.hasMoreElements()) {
+                    val iface = ifaces.nextElement()
+                    if (!iface.isUp || iface.isLoopback) continue
+                    for (ia in iface.interfaceAddresses) {
+                        val bcast = ia.broadcast ?: continue
+                        try {
+                            socket.send(DatagramPacket(payload, payload.size, bcast, 3848))
+                        } catch (_: Exception) {}
+                    }
+                }
+            } catch (_: Exception) {}
+
+            val buf = ByteArray(1024)
+            val reply = DatagramPacket(buf, buf.size)
+            socket.receive(reply)
+            val text = String(reply.data, 0, reply.length, Charsets.UTF_8)
+            val json = JSONObject(text)
+            if (json.optString("service") == "yandex-music-remote") {
+                val port = json.optInt("port", 3847)
+                val ip = reply.address.hostAddress ?: return null
+                "http://$ip:$port"
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        } finally {
+            try { socket?.close() } catch (_: Exception) {}
+        }
+    }
+
     private fun resolveAndLoad() {
         statusText.text = "Подключение к ПК…"
-        detailText.text = "Проверяю Wi-Fi и SIM-интернет…"
+        detailText.text = "Проверяю Wi-Fi, точку доступа и SIM-интернет…"
         offlineOverlay.visibility = View.VISIBLE
         connFab.visibility = View.GONE
 
-        val candidates = mutableListOf<Pair<String, String>>()
-        val lan = getLanUrl()
-        val remote = getRemoteUrl()
-        if (lan.isNotEmpty()) candidates.add(lan to "Wi-Fi")
-        if (remote.isNotEmpty() && remote != lan) candidates.add(remote to "SIM-интернет")
-
-        if (candidates.isEmpty()) {
-            showOffline("Укажи адрес ПК", "Нажми «Настройки подключения» и введи Wi-Fi или Cloudflare URL.")
-            return
-        }
-
         executor.execute {
             var foundUrl = ""
-            var lastErr = "ПК недоступен"
-            for ((baseUrl, mode) in candidates) {
-                try {
-                    val conn = (URL("$baseUrl/api/info").openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 2000
-                        readTimeout = 2200
-                        requestMethod = "GET"
-                    }
-                    val code = conn.responseCode
-                    conn.disconnect()
-                    if (code in 200..299) {
-                        foundUrl = baseUrl
-                        break
-                    } else {
-                        lastErr = "$mode: HTTP $code"
-                    }
-                } catch (e: Exception) {
-                    lastErr = "$mode: ${e.localizedMessage ?: "нет ответа"}"
+            val tried = mutableListOf<String>()
+
+            // 1. Try saved Wi-Fi (LAN)
+            val lan = getLanUrl()
+            if (lan.isNotEmpty()) {
+                tried.add("Wi-Fi")
+                if (checkUrlAlive(lan, 1300)) foundUrl = lan
+            }
+
+            // 2. Try saved Hotspot URL
+            if (foundUrl.isEmpty()) {
+                val hotspot = getHotspotUrl()
+                if (hotspot.isNotEmpty() && hotspot != lan) {
+                    tried.add("Точка доступа")
+                    if (checkUrlAlive(hotspot, 1300)) foundUrl = hotspot
+                }
+            }
+
+            // 3. Auto-discover PC on active Wi-Fi or Phone Hotspot via UDP 3848!
+            if (foundUrl.isEmpty()) {
+                handler.post { detailText.text = "Автопоиск ПК в Wi-Fi / точке доступа…" }
+                val discovered = discoverPcViaUdp()
+                if (discovered != null && checkUrlAlive(discovered, 1600)) {
+                    foundUrl = discovered
+                    prefs.edit().putString("hotspot_url", discovered).apply()
+                }
+            }
+
+            // 4. Fallback to SIM-internet (Cloudflare HTTPS or Tailscale)
+            if (foundUrl.isEmpty()) {
+                val remote = getRemoteUrl()
+                if (remote.isNotEmpty() && remote != lan) {
+                    tried.add("SIM-интернет")
+                    handler.post { detailText.text = "Подключаюсь через SIM-интернет…" }
+                    if (checkUrlAlive(remote, 2600)) foundUrl = remote
                 }
             }
 
@@ -183,7 +260,10 @@ class MainActivity : AppCompatActivity() {
                     val target = if (pin.isNotEmpty()) "$foundUrl/?pin=${java.net.URLEncoder.encode(pin, "UTF-8")}" else foundUrl
                     webView.loadUrl(target)
                 } else {
-                    showOffline("Нет связи с ПК", "$lastErr\nУбедись, что запущен start.bat или start-internet.bat.")
+                    showOffline(
+                        "Нет связи с ПК",
+                        "Проверено: ${tried.joinToString(", ")} + автопоиск.\nУбедись, что на ПК запущен start.bat (или start-internet.bat) и разрешены порты 3847/3848 в брандмауэре."
+                    )
                 }
             }
         }
@@ -206,6 +286,10 @@ class MainActivity : AppCompatActivity() {
             hint = "Wi-Fi (LAN): http://192.168.0.16:3847"
             setText(getLanUrl())
         }
+        val hotspotInput = EditText(this).apply {
+            hint = "Точка доступа (найдётся само по UDP или впиши IP)"
+            setText(getHotspotUrl())
+        }
         val remoteInput = EditText(this).apply {
             hint = "SIM-интернет (Cloudflare HTTPS или Tailscale)"
             setText(getRemoteUrl())
@@ -216,16 +300,18 @@ class MainActivity : AppCompatActivity() {
         }
 
         layout.addView(lanInput)
+        layout.addView(hotspotInput)
         layout.addView(remoteInput)
         layout.addView(pinInput)
 
         AlertDialog.Builder(this)
             .setTitle("Подключение к ПК")
-            .setMessage("Сначала пробуется Wi-Fi (LAN), если не дома — автоматически SIM-интернет (Cloudflare / Tailscale).")
+            .setMessage("Порядок: Wi-Fi → Точка доступа → Автопоиск в сети → SIM-интернет.")
             .setView(layout)
             .setPositiveButton("Сохранить и подключиться") { _, _ ->
                 prefs.edit()
                     .putString("lan_url", normalizeUrl(lanInput.text.toString()))
+                    .putString("hotspot_url", normalizeUrl(hotspotInput.text.toString()))
                     .putString("remote_url", normalizeUrl(remoteInput.text.toString()))
                     .putString("pin", pinInput.text.toString().trim())
                     .apply()
