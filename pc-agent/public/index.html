@@ -862,6 +862,7 @@
       <label class="field-label">Токен Яндекс.Музыки (сохраняется только на твоём ПК)</label>
       <input id="ymTokenInput" class="field-input" type="password" placeholder="y0_AgAAAA..." />
       <button class="primary-btn" onclick="saveYmToken()">Сохранить токен</button>
+      <button id="androidConnBtn" class="sheet-btn" style="margin-top:8px;display:none" onclick="window.AndroidApp && window.AndroidApp.openConnectionSettings()">📡 Адрес ПК (Wi-Fi / SIM-интернет)</button>
       <button class="sheet-btn" style="margin-top:8px;justify-content:center;color:var(--muted)" onclick="closeSheet('settingsSheet')">Закрыть</button>
     </div>
   </div>
@@ -1281,6 +1282,7 @@
 
     async function openSettings() {
       $('settingsSheet').classList.add('open');
+      if (window.AndroidApp) $('androidConnBtn').style.display = 'flex';
       try {
         const st = await api('/api/ym/status');
         if (st.authorized) {
