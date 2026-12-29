@@ -44,13 +44,13 @@ sequenceDiagram
 
 ---
 
-## Скриншоты интерфейса
+## Скриншоты приложения (Android)
 
-> Встроенный веб-пульт (`pc-agent/public/index.html`), который PC-агент отдаёт по `http://<IP_ПК>:3847` (в нативном Android APK используется тот же стиль Material 3).
+> Живые скриншоты с подключённым PC-агентом (`бета 1.6`). Личный аккаунт на экране настроек скрыт.
 
-| Веб-пульт (мобильный формат) | Полноэкранный вид / вкладки |
-| :---: | :---: |
-| ![Главный экран веб-пульта](docs/screenshots/remote-web-home.png) | ![Второй экран веб-пульта](docs/screenshots/remote-web-alt.png) |
+| Главная («Моя волна» и плеер) | Настройки Яндекс.Музыки | Подключение к ПК |
+| :---: | :---: | :---: |
+| <img src="docs/screenshots/android-home.jpg" width="240" alt="Главная"> | <img src="docs/screenshots/android-settings.jpg" width="240" alt="Настройки"> | <img src="docs/screenshots/android-connecting.jpg" width="240" alt="Подключение"> |
 
 ---
 
