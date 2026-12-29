@@ -11,6 +11,49 @@
 
 ---
 
+## Как это работает (архитектура)
+
+```mermaid
+flowchart LR
+    A["Android App\n(Kotlin + Material 3)"] -->|"Wi-Fi (LAN)\nHTTP + SSE"| S["PC-Agent (server.js)\nпорт 3847 + PIN"]
+    A -->|"SIM-интернет\n(Cloudflare Tunnel / Tailscale)"| S
+    W["Web Remote\n(pc-agent/public/index.html)"] -->|"HTTP + SSE"| S
+
+    S -->|"Системные медиа-кнопки\nи громкость"| PS["bridge.ps1\n(Windows SMTC / CoreAudio)"]
+    S -->|"Поиск, волна,\n320 kbps MP3 + MCI"| YM["yandex.js"]
+    S -->|"Удалённый запуск\nтреков Connect"| YN["ynison.js\n(протокол Ynison)"]
+```
+
+### Поток управления треком и обновления состояния
+
+```mermaid
+sequenceDiagram
+    actor User as Пользователь (телефон)
+    participant App as Android / Web Remote
+    participant Agent as PC-Agent (server.js)
+    participant Engine as SMTC / Ynison / MP3-MCI
+
+    App->>Agent: Подписка SSE /events (PIN, если включён)
+    Agent-->>App: Текущий трек, позиция, громкость, режим
+    User->>App: Play / Pause / Next / Поиск трека
+    App->>Agent: POST /command (Play/Next/Seek/PlayTrack)
+    Agent->>Engine: Выполнение команды на Windows
+    Engine-->>Agent: Новое состояние плеера
+    Agent-->>App: Push-обновление через SSE
+```
+
+---
+
+## Скриншоты интерфейса
+
+> Встроенный веб-пульт (`pc-agent/public/index.html`), который PC-агент отдаёт по `http://<IP_ПК>:3847` (в нативном Android APK используется тот же стиль Material 3).
+
+| Веб-пульт (мобильный формат) | Полноэкранный вид / вкладки |
+| :---: | :---: |
+| ![Главный экран веб-пульта](docs/screenshots/remote-web-home.png) | ![Второй экран веб-пульта](docs/screenshots/remote-web-alt.png) |
+
+---
+
 ## Скачать готовые файлы
 
 Перейдите в раздел **[Releases](https://github.com/Suetzume/yandex-music-remote/releases/latest)** и скачайте:
@@ -22,21 +65,21 @@
 ## Быстрый старт (за 1 минуту)
 
 ### 1. На ПК (Windows)
-1. Распакуй `pc-agent-beta-0.5.zip` (или открой папку `pc-agent/` из репозитория).
+1. Распакуй **`pc-agent-beta-1.6.zip`** (или открой папку `pc-agent/` из репозитория).
 2. Убедись, что установлен **Node.js**.
-3. Запусти **`start.bat`** — в консоли появятся твои адреса:
+3. Запусти **`start.bat`** (или **`start-hidden.vbs`** для работы в фоне без окна `cmd`) — в консоли появятся адреса:
    - `http://localhost:3847` — проверка прямо на ПК;
    - `http://192.168.x.x:3847` — адрес по домашнему Wi-Fi;
    - `http://100.x.x.x:3847` — адрес через Tailscale (если установлен).
 4. Открой официальное приложение **Яндекс.Музыка** и включи любой трек.
 
-> Если телефон не видит ПК по Wi-Fi, один раз разреши порт `3847` в брандмауэре Windows.
+> Если телефон не видит ПК по Wi-Fi, один раз запусти `allow-firewall.bat` (откроет порт `3847` в брандмауэре Windows).
 
 ### 2. На телефоне (Android)
-1. Установи **`YandexMusicRemote-beta-0.5.apk`** (при необходимости разреши установку из неизвестных источников).
+1. Установи **`YandexMusicRemote-beta-1.6.apk`** (при необходимости разреши установку из неизвестных источников).
 2. В приложении нажми **⚙** и проверь:
    - **Wi-Fi (LAN) адрес** (например, `http://192.168.0.16:3847`);
-   - **Tailscale адрес** (опционально — для управления вне дома через мобильный интернет);
+   - **Tailscale / Cloudflare адрес** (опционально — для управления вне дома через мобильный интернет);
    - **PIN-код** (если включён в `pc-agent/config.json`).
 
 ### 3. Быстрая проверка без пересборки APK
@@ -68,12 +111,17 @@ yandex-music-remote/
 ├── pc-agent/                 # Агент для Windows (Node.js + PowerShell SMTC/CoreAudio)
 │   ├── server.js             # HTTP + SSE сервер (порт 3847) и защита по PIN
 │   ├── bridge.ps1            # Мост к Windows SMTC и системной громкости
-│   ├── start.bat             # Запуск в один клик
-│   └── public/index.html     # Встроенный веб-пульт для быстрой локальной проверки
+│   ├── yandex.js             # Поиск, «Моя волна», 320 kbps MP3 + Windows MCI движок
+│   ├── ynison.js             # Протокол Ynison (Yandex Music Connect)
+│   ├── start.bat             # Запуск с консолью
+│   ├── start-hidden.vbs      # Запуск в фоне без окна cmd
+│   ├── start-internet.bat    # Cloudflare Tunnel для доступа по SIM-интернету
+│   └── public/index.html     # Встроенный мобильный веб-пульт
 ├── android-app/              # Нативное Android-приложение (Kotlin + Material 3)
+├── docs/screenshots/         # Скриншоты интерфейса для README
 ├── .github/workflows/        # Автосборка APK и публикация в Releases
 ├── PLAN.md                   # Архитектура и дорожная карта
-└── BETA_LOG.md               # Подробный журнал всех изменений (бета 0.1, 0.2, ...)
+└── BETA_LOG.md               # Подробный журнал всех изменений (бета 0.1 – 1.6)
 ```
 
 ## Документация
